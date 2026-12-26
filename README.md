@@ -1,3 +1,5 @@
+<p align="center"><a href="https://busssard.github.io/owl-watch/"><img src="docs/logo.svg" width="160" alt="Owl Watch: the two eyes of an owl, drawn like an infinity sign"></a></p>
+
 # Owl Watch
 
 A children's watch that knows when to stop. **[See it run in your browser](https://busssard.github.io/owl-watch/)** (German, [English](https://busssard.github.io/owl-watch/en.html)).
