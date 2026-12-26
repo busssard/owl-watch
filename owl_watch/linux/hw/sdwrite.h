@@ -21,8 +21,8 @@
 #define SLOW __attribute__((section(".slow"), noinline, long_call))       /* stays in the memory outside, the room inside the chip is small */
 enum { W_OK, W_CRC = 32, W_NOT_READY, W_KIND, W_TABLES, W_OPEN, W_PLACE, W_USED, W_CHANGED, W_RULE, W_VERIFY, W_ORDER, W_SHORT };
 static uint32_t *const back = (uint32_t *)0x140000;       /* what was read back */
-/* 'W' takes up to 512 KB at once. On the real watch 64 KB took 1.7 seconds, 100 times as long as reading them: such chips tidy up a large area of their own after every single writing
- * command, however little it brought. So fewer and larger ones */
+/* 'W' takes up to 512 KB at once. On the real watch every writing command had a fixed cost of 1.66 s, so fewer and larger ones were four times as fast. We blamed the chip, but it was
+ * our own waiting time in put_many() */
 #define WMOST 1024u
 static uint32_t *const big = (uint32_t *)0x300000;
 static uint8_t *const tab0 = (uint8_t *)0x200000, *const tab1 = (uint8_t *)0x240000, *const one = (uint8_t *)0x280000;       /* both tables as they were at 'G', and one block */
@@ -69,7 +69,7 @@ static int put_many(uint32_t lba, uint32_t n, const uint32_t *d)      /* 0x3099:
 		if (s & 0x3FC) { e = SD_E_DATACRC; break; }
 		if (s & 2 || late(t, &k, 1650)) { e = SD_E_DATATIME; break; }
 	}
-	until(SDSTA, 0x11, 0, 1650); (void)MS(CMDSTA); MS(ARG) = 0; MS(CMD) = 0x438C;       /* stop, then the chip is busy until everything lies in it */
+	until(SDSTA, 0x11, 0, 20); (void)MS(CMDSTA); MS(ARG) = 0; MS(CMD) = 0x438C;       /* every block was confirmed above. These bits only end after the stop: until 26 December 2026 we waited 1650 ms for them here, each time in vain. Stop, then the chip is busy until everything lies in it */
 	for (t = TICKS, k = 0; !(MS(CMDSTA) & 7) && !late(t, &k, 550); ) ;
 	if (!until(SDSTA, 0x11, 0, 1650) && !e) e = SD_E_BUSY;
 	flush(); if (ready(550) && ready(550) && !e) e = SD_E_BUSY;

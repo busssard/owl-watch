@@ -35,7 +35,7 @@ and Claude (an AI by Anthropic) for code, tests and documents. This is the way w
 | That counter was always 0 | Our own start cleared the memory it had just been written to | Moved. A test that starts eight broken watches in a row watches over it |
 | PIN, notes and settings were gone after switching off | They were only in memory | Two files written in turns, each with a check sum. If the power goes while one is written, the other is whole |
 | The clock appeared each time the screen went dark in a game | Our first idea of calm | Within five minutes the same page comes back |
-| Audiobooks would have taken 80 minutes | Two causes, see below | 3 minutes for a book |
+| Audiobooks would have taken 80 minutes | Two mistakes of ours, see below | 3 minutes for a book, and probably less now |
 | The linker crashed now and then | It shared the program out over two rooms by itself, and one was full to the last byte | We say what goes where |
 | A sound repeated for ever | Two numbers in our notes were the wrong way round | Played in the emulator before it is believed |
 | "It works in the emulator" | The emulator has no microphone, no radio and no battery | The README says for each thing where it was seen |
@@ -50,7 +50,9 @@ The first real copy was far slower than reading. Instead of guessing we let the 
 | Data taken directly from the USB block | 175 ms | 1717 ms | 34 KB a second |
 | 512 KB at a time | 1401 ms | 2106 ms | **about 150 KB a second** |
 
-The chip takes nearly the same time for a small piece as for one eight times as large. So few large pieces are better, and that was the whole trick.
+Our first explanation was that the chip needs its time for every single write, however small. It was wrong. Take the two last lines apart, and every write has a fixed part of 1.66 seconds and
+only 0.06 seconds for each 64 KB. And in our own code there was a wait of up to 1.65 seconds for a signal that only comes after the next command. The chip was never slow, we were. With that wait gone the
+cable should be the limit, about 280 KB a second. That last number is worked out and not measured on the watch yet.
 
 ## How the tests are built
 

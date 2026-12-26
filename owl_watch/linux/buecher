@@ -40,7 +40,7 @@ class Smaller(Exception):
 
 
 class Writer(bilder.Watch):
-    PROGRAM, VERSION, OLDER = 'sdwrite.bin', 0x103, 0x102      # the older one may go on if it is still running in the watch: it only knows small pieces
+    PROGRAM, VERSION, OLDER = 'sdwrite.bin', 0x104, 0x102      # the older one may go on if it is still running in the watch: it only knows small pieces
 
     def __init__(self, opt, log):
         super().__init__(opt, log); self.many, self.ours, self.known, self.old_way, self.times, self.small = not opt['langsam'], None, None, 0, [0, 0, 0], False

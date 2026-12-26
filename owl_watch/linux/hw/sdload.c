@@ -20,7 +20,7 @@
 #include "sd.c"
 
 #ifdef WRITER
-#define VERSION 0x103                                    /* so that nobody mixes up the two */
+#define VERSION 0x104                                    /* so that nobody mixes up the two */
 #else
 #define VERSION 1
 #endif
