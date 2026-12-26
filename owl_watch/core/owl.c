@@ -2250,5 +2250,7 @@ void os_demo(int n)
 	if (n == 10) tool_open(FOKUS);
 	dirty = 1;
 }
+/* The wheel of a mouse, or a click on the small arrow: turns to the page behind (1) or in front (-1). 0: there is none, 2: one is moving already */
+int os_turn(int d) { if (gl > 1 || gl_pos) return 2; if (!gl_may() || !gl_edge(d)) return 0; gl_go(d); return 1; }
 void os_demo_pen(int colour, int thick) { note_col = colour & 3; nthick = thick % 3; ntools = 0; dirty = 1; }
 #endif

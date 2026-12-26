@@ -28,7 +28,7 @@ As of 26 December 2026. "Real watch" means a watch on a table, not a simulator.
 
 | | |
 |---|---|
-| **Seen on the real watch** | Screen, touch, button, lamp and bell. Dice that follow the hand. Opens by itself after switching on. Writing and restoring the software. Saving on the storage chip. Copying audiobooks, every file read back |
+| **Seen on the real watch** | Screen, touch, button, lamp and bell. Dice that follow the hand. Opens by itself after switching on. Writing and restoring the software. Saving on the storage chip. Audiobooks, copied and listened to |
 | **Only tested in the emulator** | Voice memos, calls and SOS (their part is not in this repository, see below), coming back by itself after a fault |
 | **Not built** | Camera |
 

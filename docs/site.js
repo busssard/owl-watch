@@ -4,7 +4,7 @@
 const $ = id => document.getElementById(id), DAY = 86400, still = matchMedia('(prefers-reduced-motion: reduce)');
 const MONDAY = Date.UTC(2027, 0, 18) / 1000 - 946684800;   // an ordinary school day, in seconds since 2000 as the watch counts
 const cv = $('scr'), cx = cv.getContext('2d'), img = cx.createImageData(240, 284);
-let owl, base = MONDAY + 608 * 60, t0 = performance.now(), dark = false, woke = 0;
+let owl, base = MONDAY + 608 * 60, t0 = performance.now(), dark = false, woke = 0, shines = false;
 const clock = () => Math.floor(base + (performance.now() - t0) / 1000), setClock = s => { base = s; t0 = performance.now(); };
 const bytes = t => Uint8Array.from(atob(t), c => c.charCodeAt(0)), mem = () => new Uint8Array(owl.memory.buffer);
 const word = p => { const m = mem(); let s = ''; while (m[p]) s += String.fromCharCode(m[p++]); return s; };
@@ -43,6 +43,7 @@ function light(on) { if (dark !== on) return; dark = !on; owl.os_dark(dark ? 1 :
 function frame() {
   owl.os_battery(80, 0); owl.os_tick(clock(), Math.floor(performance.now())); tones(); if (owl.os_off_now()) light(false);
   const up = owl.os_wake() || owl.os_alarm() ? 1 : 0; if (up && !woke) light(true); woke = up; const set = owl.os_new_time() >>> 0; if (set) setClock(set);
+  const lit = !!owl.os_torch(); if (lit !== shines) { shines = lit; $('lamp').classList.toggle('on', lit); }
   const v = owl.os_voice_state(); if (v >> 8 === 3) owl.os_record(0, 0); books();
   cv.style.filter = `brightness(${dark || owl.os_lights_off() ? 0 : .5 + .5 * Math.log(owl.os_level() / 17) / Math.log(10000 / 17)})`;
   const at = owl.os_pack_room(), moves = owl.os_shift(at), row = new Int32Array(owl.memory.buffer, at, 1)[0];
@@ -85,9 +86,16 @@ $('facts').append(...OWL_FACTS.map(f => li(f[0], f[1] + '. ' + f[2] + ' (Klasse 
   if (typeof OWL_BOOKS !== 'undefined') { const l = bytes(OWL_BOOKS['LISTE.BIN']), at = owl.memory.grow(Math.ceil(l.length / 65536)) * 65536; mem().set(l, at); owl.os_books(at, l.length); }
   owl.os_init(Date.now() >>> 0); owl.os_camera(1); owl.os_voice(1); owl.os_steps(2350); owl.os_phone(0);
   const at = e => { const r = cv.getBoundingClientRect(); return [Math.max(0, Math.min(239, Math.floor((e.clientX - r.left) * 240 / r.width))), Math.max(-22, Math.min(261, Math.floor((e.clientY - r.top) * 284 / r.height) - 22))]; };
+  /* the wheel turns the pages of the watch while there are any. After the last one the web page goes on, but not with the same push */
+  let turned = 0; cv.addEventListener('wheel', e => {
+    const d = Math.sign(e.deltaY), t = performance.now(); if (!d || e.ctrlKey) return;
+    if (t - turned < 450) { e.preventDefault(); if (Math.abs(e.deltaY) > 3) turned = Math.max(turned, t - 200); return; }
+    if (!dark && owl.os_turn(d)) { e.preventDefault(); turned = t; }
+  }, { passive: false });
+  const arrow = (x, y) => y >= 238 && x >= 96 && x <= 144; let onArrow = false;      // the small arrow at the lower edge
   const touch = (e, down) => owl.os_touch_at(...at(e), down, Math.floor(performance.now()));
-  cv.addEventListener('pointerdown', e => { e.preventDefault(); wake(); if (pen) { pen++; owl.os_touch(-1000, -1000, 0); } if (dark) { light(true); frame(); return; } cv.setPointerCapture(e.pointerId); touch(e, 1); frame(); });
-  cv.addEventListener('pointermove', e => { if (cv.hasPointerCapture(e.pointerId)) touch(e, 1); }); cv.addEventListener('pointerup', e => { if (cv.hasPointerCapture(e.pointerId)) touch(e, 0); frame(); }); cv.addEventListener('pointercancel', () => owl.os_touch(-1000, -1000, 0));
+  cv.addEventListener('pointerdown', e => { e.preventDefault(); wake(); if (pen) { pen++; owl.os_touch(-1000, -1000, 0); } if (dark) { light(true); frame(); return; } cv.setPointerCapture(e.pointerId); onArrow = arrow(...at(e)); touch(e, 1); frame(); });
+  cv.addEventListener('pointermove', e => { if (cv.hasPointerCapture(e.pointerId)) touch(e, 1); }); cv.addEventListener('pointerup', e => { if (cv.hasPointerCapture(e.pointerId)) { if (onArrow && arrow(...at(e)) && !owl.os_shift(owl.os_pack_room())) { owl.os_touch(-1000, -1000, 0); if (!owl.os_turn(1)) { touch(e, 1); touch(e, 0); } } else touch(e, 0); } frame(); }); cv.addEventListener('pointercancel', () => owl.os_touch(-1000, -1000, 0));
   const h = $('home'), press = () => { wake(); if (dark) { light(true); frame(); } else owl.os_home(1); }, up = () => { owl.os_home(0); frame(); };
   h.addEventListener('pointerdown', e => { h.setPointerCapture(e.pointerId); press(); }); h.addEventListener('pointerup', up); h.addEventListener('pointercancel', up); h.addEventListener('contextmenu', e => e.preventDefault()); cv.addEventListener('contextmenu', e => e.preventDefault());
   h.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) { e.preventDefault(); press(); } }); h.addEventListener('keyup', e => { if (e.key === 'Enter' || e.key === ' ') up(); });

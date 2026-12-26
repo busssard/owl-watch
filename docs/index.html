@@ -34,12 +34,16 @@ a{color:inherit;text-underline-offset:4px}
 
 /* the day: words on one side, the watch on its strap on the other. The strap runs through the whole window */
 .day{display:grid;grid-template-columns:minmax(0,1fr) minmax(340px,44vw)}
-.stage{grid-column:2;grid-row:1;position:sticky;top:0;height:100vh;height:100svh;display:grid;place-items:center;user-select:none;-webkit-user-select:none}
+.stage{grid-column:2;grid-row:1;position:sticky;top:0;height:100vh;height:100svh;display:grid;place-items:center;overflow:clip;user-select:none;-webkit-user-select:none}
 .stage::before{content:"";position:absolute;inset:0;margin:auto;width:min(250px,30vh);background:var(--strap);transition:background-color .6s}
 .case{position:relative;background:#26254c;border-radius:60px;padding:20px 20px 12px;display:grid;justify-items:center;gap:10px;width:min(400px,36vw,50vh)}
 .case canvas{width:100%;aspect-ratio:240/284;border-radius:17%/14.4%;display:block;background:#000;touch-action:none;cursor:pointer}
 #home{width:46px;height:46px;border-radius:50%;border:3px solid #6f6f95;background:#0b0b18;padding:0;cursor:pointer;touch-action:none}
 #home:active{border-color:var(--sun)}
+/* the lamp sits in the side of the case. It shines while the page Licht has switched it on */
+#lamp{position:absolute;left:100%;top:21%;width:9px;height:34px;margin-left:-3px;border-radius:0 7px 7px 0;background:#4a4970;transition:background-color .12s}
+#lamp::after{content:"";position:absolute;left:7px;top:50%;width:min(300px,24vw);height:250px;transform:translateY(-50%);clip-path:polygon(0 45%,100% 0,100% 100%,0 55%);background:linear-gradient(90deg,rgb(255 252 232/.95),rgb(255 250 220/.45) 45%,transparent);opacity:0;transition:opacity .15s;pointer-events:none}
+#lamp.on{background:#fffbe0;box-shadow:0 0 22px 7px #fff6c8}#lamp.on::after{opacity:1}
 .hours{grid-column:1;grid-row:1;padding-left:max(24px,calc((100vw - 1180px)/2))}
 .hour{min-height:100vh;min-height:100svh;display:flex;flex-direction:column;justify-content:center;max-width:32rem;padding:12vh 24px 12vh 0}
 .hour h1{font-size:clamp(42px,4.4vw,64px);font-weight:700;letter-spacing:-.02em}
@@ -93,6 +97,7 @@ footer p{max-width:44rem;margin-top:10px;font-size:16px}
   .stage::before{width:128px}
   .case{width:min(212px,27svh);border-radius:44px;padding:13px 13px 7px;gap:6px}
   #home{width:44px;height:44px}
+  #lamp{width:7px;height:24px}#lamp::after{width:22vw;height:150px}
   .hours{padding:0 22px}
   .hour{min-height:74svh;justify-content:flex-start;padding:5vh 0 16vh;max-width:none}
   .hour time{font-size:72px;margin-bottom:8px}
@@ -110,6 +115,7 @@ footer p{max-width:44rem;margin-top:10px;font-size:16px}
   <div class="stage">
     <div class="case">
       <canvas id="scr" width="240" height="284" role="img" aria-label="Bildschirm der Uhr. Er zeigt die Seite, die zu der Uhrzeit gehört, von der du gerade liest."></canvas>
+      <span id="lamp" aria-hidden="true"></span>
       <button id="home" aria-label="Knopf der Uhr"></button>
     </div>
   </div>
@@ -184,7 +190,7 @@ footer p{max-width:44rem;margin-top:10px;font-size:16px}
   <p>Stand 26. Dezember 2026. Fertig ist etwas erst, wenn eine echte Uhr es gezeigt hat.</p>
   <div class="three">
     <div><h3>Auf der echten Uhr gesehen</h3><ul>
-      <li>Bildschirm, Berührung, Knopf, Lampe und Klingel</li><li>Würfel, die der Hand folgen</li><li>Öffnet sich nach dem Einschalten von selbst</li><li>Speichert Einstellungen und Bilder auf ihrem Speicherchip</li><li>Hörbücher übertragen, jede Datei zurückgelesen und verglichen</li></ul></div>
+      <li>Bildschirm, Berührung, Knopf, Lampe und Klingel</li><li>Würfel, die der Hand folgen</li><li>Öffnet sich nach dem Einschalten von selbst</li><li>Speichert Einstellungen und Bilder auf ihrem Speicherchip</li><li>Hörbücher, übertragen und angehört</li></ul></div>
     <div class="half"><h3>Nur am Computer getestet</h3><ul>
       <li>Sprachmemos mit dem Aufnahmegerät der Uhr</li><li>Anrufe und SOS mit SIM-Karte</li><li>Nach einem Fehler von selbst wieder starten</li></ul></div>
     <div class="none"><h3>Noch nicht gebaut</h3><ul>
