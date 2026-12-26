@@ -23,7 +23,7 @@ Everything here has a source. "Stock" means the old software that came in the wa
 | Storage | HXSD04G on the memory card block | Found in stock | Read works. 983040 blocks, one FAT16 partition. No writing |
 | Clock chip | MT6261 RTC | `linux/hw/rtc.c` | Read works. The value it showed was not the current time, we do not set it |
 | Vibration motor | Switched as stock does (`0xA07001B0`) | Stock `0x10087228` | **Nothing buzzed.** Battery 3920 mV before, 3919 mV during. Probably not fitted in this model (a guess) |
-| Torch light | Switched as stock does (pin 8 and `0xA0700C80` bit 0) | Stock `0x10398c0c` | **Nothing seen.** Probably not fitted in this model (a guess) |
+| Torch light | Switched as stock does (pin 8 and `0xA0700C80` bit 0) | Stock `0x10398c0c` | **It is there and works**, seen in version 1.0 on the page Licht (25 December 2026). Switched our own way, from memory, nothing was seen: our way lacks something, see [torch.md](../stock/notes/torch.md) |
 | Camera sensor | BF30A2 (serial) | Found in stock | No driver |
 | Sound | | | No driver |
 | Saving | Flash map exists | `flash_plan.md` | Nothing is saved after switching off |
@@ -57,7 +57,7 @@ The strings and addresses above were found in `backup/firmware_original.bin`, wh
 | Screen interface | Block `0xA0450000`, command at `+0xF80` (16 bit), data at `+0xF90` (8 bit). Pins 45 to 49 in mode 1. Panel reset is pin 45 as plain output |
 | Backlight | `0xA0700C00`, channels `0xA0700C10` and `0xA0700C20`. Levels 0 to 3 map to 0, 1, 4, 7 |
 | Motor | `0xA07001B0`, 2.8 V. No effect seen on the real watch |
-| Torch | Pin 8 and `0xA0700C80` bit 0. No effect seen on the real watch |
+| Torch | Pin 8 and `0xA0700C80` bit 0. That alone had no effect on the real watch, although the lamp works in version 1.0 |
 | Battery | AUXADC at `0xA0790000`, 16 samples, `sum * 350 / 1023` mV. Clock bit at `0xA0730010` |
 | Charging | Stopped by our loader: clears bits 3 and 4 of `0xA0700A00`, bits 0 and 1 of `0xA0700A04`, and all of `0xA0700A08` except bit 8, which stays. The charger watchdog is left alone. Bit 3 of `0xA0700A80` (switch off when too hot) is set. Written in `_start` of `loader.c`, not measured with a current meter. In the report, `0xA0700A80` reads `c008` |
 | Charger present | `0xA0700A00` bit 5 |
