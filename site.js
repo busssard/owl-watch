@@ -80,7 +80,7 @@ $('facts').append(...OWL_FACTS.map(f => li(f[0], f[1] + '. ' + f[2] + ' (Klasse 
 
 (async () => {
   try { owl = (await WebAssembly.instantiate(bytes(OWL_WASM))).instance.exports; }
-  catch (e) { $('err').textContent = 'The watch could not start in this browser (' + e.message + '). The text below still tells its day.'; look(); return; }
+  catch (e) { $('err').textContent = document.documentElement.lang === 'de' ? 'Die Uhr startet in diesem Browser nicht (' + e.message + '). Der Text erzählt den Tag trotzdem.' : 'The watch could not start in this browser (' + e.message + '). The text below still tells its day.'; look(); return; }
   const pack = bytes(OWL_PACK), keep = owl.memory.grow(1) * 65536; mem().set(pack, keep); owl.os_content(keep, pack.length);
   if (typeof OWL_BOOKS !== 'undefined') { const l = bytes(OWL_BOOKS['LISTE.BIN']), at = owl.memory.grow(Math.ceil(l.length / 65536)) * 65536; mem().set(l, at); owl.os_books(at, l.length); }
   owl.os_init(Date.now() >>> 0); owl.os_camera(1); owl.os_voice(1); owl.os_steps(2350); owl.os_phone(0);

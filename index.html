@@ -1,13 +1,15 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="de">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Owl Watch, a children's watch that knows when to stop</title>
-<meta name="description" content="A calm learning watch for children. Scroll through a day, the watch goes along. It is the real program, running in your browser.">
+<title>Owl Watch, eine Kinderuhr, die weiß, wann Schluss ist</title>
+<meta name="description" content="Eine ruhige Lernuhr für Kinder. Scrolle durch einen Tag, die Uhr läuft mit. Es ist das echte Programm, es läuft in deinem Browser.">
 <meta property="og:title" content="Owl Watch">
-<meta property="og:description" content="A children's watch that knows when to stop. Scroll through a day, the watch goes along.">
+<meta property="og:description" content="Eine Kinderuhr, die weiß, wann Schluss ist. Scrolle durch einen Tag, die Uhr läuft mit.">
 <meta property="og:image" content="https://busssard.github.io/owl-watch/preview.png">
+<link rel="alternate" hreflang="de" href="https://busssard.github.io/owl-watch/">
+<link rel="alternate" hreflang="en" href="https://busssard.github.io/owl-watch/en.html">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%231b1a3a'/%3E%3Ccircle cx='10.5' cy='14' r='6' fill='%23ffc22e'/%3E%3Ccircle cx='21.5' cy='14' r='6' fill='%23ffc22e'/%3E%3Ccircle cx='10.5' cy='14' r='2.6' fill='%231b1a3a'/%3E%3Ccircle cx='21.5' cy='14' r='2.6' fill='%231b1a3a'/%3E%3Cpath d='M16 18l3 5h-6z' fill='%23e5533d'/%3E%3C/svg%3E">
 <link rel="preload" href="lexend.woff2" as="font" type="font/woff2" crossorigin>
 <style>
@@ -40,11 +42,12 @@ a{color:inherit;text-underline-offset:4px}
 #home:active{border-color:var(--sun)}
 .hours{grid-column:1;grid-row:1;padding-left:max(24px,calc((100vw - 1180px)/2))}
 .hour{min-height:100vh;min-height:100svh;display:flex;flex-direction:column;justify-content:center;max-width:32rem;padding:12vh 24px 12vh 0}
-.hour h1{font-size:clamp(44px,5.6vw,76px);font-weight:700;letter-spacing:-.02em}
+.hour h1{font-size:clamp(42px,4.4vw,64px);font-weight:700;letter-spacing:-.02em}
 .hour h2{font-size:clamp(26px,2.6vw,34px)}
 .hour time{display:block;font-size:clamp(72px,9.4vw,136px);font-weight:300;line-height:1;letter-spacing:-.045em;margin:0 0 14px -.04em}
 .hour p{margin-top:16px;max-width:30rem}
 .hour .try{font-weight:600}
+.lang{position:absolute;top:22px;font-weight:600;font-size:16px;padding:8px 0}
 .lead{font-size:clamp(20px,1.8vw,24px);line-height:1.45}
 #err:not(:empty){margin-top:16px;font-weight:600}
 
@@ -90,6 +93,7 @@ footer p{max-width:44rem;margin-top:10px;font-size:16px}
   .hour{min-height:74svh;justify-content:flex-start;padding:5vh 0 16vh;max-width:none}
   .hour time{font-size:72px;margin-bottom:8px}
   .hour p{margin-top:12px}
+  .lang{top:8px;right:20px;z-index:3}
   .parents dl{columns:1}.three{grid-template-columns:1fr}
   .made li{grid-template-columns:1fr;gap:4px}
 }
@@ -101,112 +105,113 @@ footer p{max-width:44rem;margin-top:10px;font-size:16px}
 <div class="day">
   <div class="stage">
     <div class="case">
-      <canvas id="scr" width="240" height="284" role="img" aria-label="Screen of the watch. It shows the page that belongs to the hour you are reading about."></canvas>
-      <button id="home" aria-label="Button of the watch"></button>
+      <canvas id="scr" width="240" height="284" role="img" aria-label="Bildschirm der Uhr. Er zeigt die Seite, die zu der Uhrzeit gehört, von der du gerade liest."></canvas>
+      <button id="home" aria-label="Knopf der Uhr"></button>
     </div>
   </div>
   <div class="hours">
     <section class="hour" data-at="start" data-min="608" data-scene="0">
-      <h1>A children's watch that knows when to stop</h1>
-      <p class="lead">Owl Watch turns a cheap kids' smartwatch into a calm companion for the day. It speaks German, asks clever questions and then says: enough, go outside.</p>
-      <p>The watch here is no video. It is the real program, running in your browser. Scroll through a school day and it goes along. Tap it whenever you like.</p>
+      <a class="lang" href="en.html" hreflang="en" lang="en">English</a>
+      <h1>Eine Kinderuhr, die weiß, wann Schluss ist</h1>
+      <p class="lead">Owl Watch macht aus einer billigen Kinder-Smartwatch einen ruhigen Begleiter durch den Tag. Sie stellt kluge Fragen und sagt dann: Genug, geh raus.</p>
+      <p>Die Uhr hier ist kein Video. Es ist das echte Programm, es läuft in deinem Browser. Scrolle durch einen Schultag, und sie läuft mit. Du kannst jederzeit darauf tippen.</p>
       <p id="err" role="alert"></p>
     </section>
     <section class="hour" data-at="wake" data-min="410" data-scene="1">
-      <h2><time>6:50</time>Now, and then what?</h2>
-      <p>One big picture for what is happening now, a small one for what comes next. The red ring gets shorter until it is time to change.</p>
-      <p>Nothing has to be ticked off, and nobody counts who was late.</p>
+      <h2><time>6:50</time>Was ist jetzt, und was kommt dann?</h2>
+      <p>Ein großes Bild für das, was jetzt dran ist, ein kleines für das, was danach kommt. Der rote Ring wird kürzer, bis es so weit ist.</p>
+      <p>Nichts muss abgehakt werden, und niemand zählt, wer zu spät war.</p>
     </section>
     <section class="hour" data-at="school" data-min="581" data-scene="2">
-      <h2><time>9:41</time>In class it is only a clock</h2>
-      <p>During school hours the watch stays bright, but it makes no sound and opens nothing. Parents switch this on and set the hours. At weekends and in the holidays it stays off by itself.</p>
-      <p class="try">Try to open something. Tap as often as you like.</p>
+      <h2><time>9:41</time>In der Schule ist sie nur eine Uhr</h2>
+      <p>Während der Schulzeit bleibt die Uhr hell, aber sie macht keinen Ton und öffnet nichts. Eltern schalten das ein und stellen die Zeiten. Am Wochenende und in den Ferien ist es von selbst aus.</p>
+      <p class="try">Versuch mal, etwas zu öffnen. Tippe, so oft du willst.</p>
     </section>
     <section class="hour" data-at="learn" data-min="865" data-scene="3">
-      <h2><time>14:25</time>Eight questions, then a break</h2>
-      <p>Flags, clocks, sums, words, a little art and history. A wrong answer costs nothing, the watch explains the right one.</p>
-      <p>After eight questions it stops and suggests something real, for half an hour. Three rounds are the most for one day. There are no points and no streaks to protect.</p>
+      <h2><time>14:25</time>Acht Fragen, dann ist Pause</h2>
+      <p>Flaggen, Uhrzeiten, Rechnen, Wörter, ein bisschen Kunst und Geschichte. Eine falsche Antwort kostet nichts, die Uhr erklärt die richtige.</p>
+      <p>Nach acht Fragen hört sie auf und schlägt für eine halbe Stunde etwas Echtes vor. Mehr als drei Runden am Tag gibt es nicht. Es gibt keine Punkte und keine Serien, die reißen könnten.</p>
     </section>
     <section class="hour" data-at="play" data-min="930" data-scene="4">
-      <h2><time>15:30</time>Shake it, and the dice roll</h2>
-      <p>Up to five dice, from four sides to twenty. They follow the hand that shakes the watch. The sum hides behind a button, so everybody can work it out first.</p>
-      <p>Mühle and four in a row are there too, once parents have unlocked them. Together they get 30 minutes a day.</p>
-      <p class="try">Tap the dice to throw again, then tap Resultat.</p>
+      <h2><time>15:30</time>Schütteln, und die Würfel rollen</h2>
+      <p>Bis zu fünf Würfel, mit vier bis zwanzig Seiten. Sie folgen der Hand, die die Uhr schüttelt. Die Summe versteckt sich hinter einem Knopf, damit alle erst selbst rechnen können.</p>
+      <p>Mühle und Vier in einer Reihe gibt es auch, wenn die Eltern sie freischalten. Zusammen bekommen sie 30 Minuten am Tag.</p>
+      <p class="try">Tippe auf die Würfel für einen neuen Wurf, dann auf Resultat.</p>
     </section>
     <section class="hour" data-at="draw" data-min="990" data-scene="6">
-      <h2><time>16:30</time>A sheet of paper on the wrist</h2>
-      <p>Three pages for drawings and notes, with three colours and a rubber. They are still there tomorrow. Children can also paint their own clock face, if parents open the paint box.</p>
-      <p class="try">Draw on it. The tools are behind the round button on the page.</p>
+      <h2><time>16:30</time>Ein Blatt Papier am Handgelenk</h2>
+      <p>Drei Seiten zum Malen und Notieren, mit drei Farben und einem Radierer. Morgen sind sie noch da. Kinder können auch ihr eigenes Zifferblatt malen, wenn die Eltern den Malkasten öffnen.</p>
+      <p class="try">Mal etwas dazu. Die Werkzeuge liegen hinter dem runden Knopf auf dem Blatt.</p>
     </section>
     <section class="hour" data-at="bag" data-min="1050" data-scene="7">
-      <h2><time>17:30</time>What goes into the bag tomorrow</h2>
-      <p>From five in the afternoon the watch shows what is needed the next day. Swimming things only on swimming day, nothing at all in the holidays.</p>
+      <h2><time>17:30</time>Was morgen in die Tasche muss</h2>
+      <p>Ab fünf Uhr nachmittags zeigt die Uhr, was am nächsten Tag gebraucht wird. Schwimmsachen nur am Schwimmtag, in den Ferien gar nichts.</p>
     </section>
     <section class="hour" data-at="listen" data-min="1140" data-scene="8">
-      <h2><time>19:00</time>One more chapter</h2>
-      <p>Fairy tales and music from the watch itself, without internet. Every book remembers its place. After 60 minutes a day it is enough.</p>
-      <p class="try">Tap a book and listen.</p>
+      <h2><time>19:00</time>Noch ein Kapitel</h2>
+      <p>Märchen und Musik direkt von der Uhr, ohne Internet. Jedes Buch merkt sich seine Stelle. Nach 60 Minuten am Tag ist es genug.</p>
+      <p class="try">Tippe auf ein Buch und hör zu.</p>
     </section>
     <section class="hour" data-at="night" data-min="1215" data-scene="0">
-      <h2><time>20:15</time>The watch goes quiet, and so does this page</h2>
-      <p>From eight to eight there is a dim clock on black, and nothing to play with. The alarm still rings in the morning.</p>
-      <p>Parents move the hours. For homework there is the same rest by day, from 10 minutes to 3 hours.</p>
+      <h2><time>20:15</time>Die Uhr wird still, und diese Seite auch</h2>
+      <p>Von acht bis acht gibt es eine schwache Uhr auf Schwarz und nichts zum Spielen. Der Wecker klingelt morgens trotzdem.</p>
+      <p>Eltern können die Zeiten verschieben. Für die Hausaufgaben gibt es dieselbe Ruhe auch am Tag, von 10 Minuten bis 3 Stunden.</p>
     </section>
   </div>
 </div>
 
 <section class="after parents"><div class="in">
-  <h2>What parents decide</h2>
-  <p>Hold the button for two seconds and enter the PIN. Everything else on the watch belongs to the child.</p>
+  <h2>Was Eltern entscheiden</h2>
+  <p>Den Knopf zwei Sekunden halten und die PIN eingeben. Alles andere auf der Uhr gehört dem Kind.</p>
   <dl>
-    <div><dt>How much</dt><dd>Questions in a round, rounds in a day, the length of the break, minutes for games and for audiobooks.</dd></div>
-    <div><dt>When it rests</dt><dd>School hours, sleeping hours, and a focus time that only the PIN ends early.</dd></div>
-    <div><dt>What is there at all</dt><dd>Every tool and every game can be switched off. What is off is simply not there.</dd></div>
-    <div><dt>The plan of the day</dt><dd>School days, weekends and holidays, each with its own times, words and pictures.</dd></div>
-    <div><dt>A sip of water</dt><dd>Once an hour a glass fills for three seconds. No count, no goal. It can be switched off.</dd></div>
-    <div><dt>Who may call</dt><dd>Only people whom the parents have entered. Strangers are refused before it rings, and SOS calls the parents and nobody else.</dd></div>
-    <div><dt>How hard the questions are</dt><dd>Every question carries a school year. Parents raise it when the child is ready.</dd></div>
-    <div><dt>What the watch tells nobody</dt><dd>It has no account and no app that watches along. The maker's software could contact servers by itself. In Owl Watch that is switched off, and the addresses are gone.</dd></div>
+    <div><dt>Wie viel</dt><dd>Fragen pro Runde, Runden am Tag, die Länge der Pause, Minuten für Spiele und Hörbücher.</dd></div>
+    <div><dt>Wann sie ruht</dt><dd>Schulzeit, Schlafenszeit und eine Fokuszeit, die nur die PIN früher beendet.</dd></div>
+    <div><dt>Was es überhaupt gibt</dt><dd>Jedes Werkzeug und jedes Spiel lässt sich abschalten. Was aus ist, ist einfach nicht da.</dd></div>
+    <div><dt>Den Tagesplan</dt><dd>Schultage, Wochenenden und Ferien, jeweils mit eigenen Zeiten, Wörtern und Bildern.</dd></div>
+    <div><dt>Einen Schluck Wasser</dt><dd>Einmal in der Stunde füllt sich drei Sekunden lang ein Glas. Nichts wird gezählt, es gibt kein Ziel. Es lässt sich abschalten.</dd></div>
+    <div><dt>Wer anrufen darf</dt><dd>Nur Menschen, die die Eltern eingetragen haben. Fremde werden abgewiesen, bevor es klingelt, und SOS ruft die Eltern an und sonst niemanden.</dd></div>
+    <div><dt>Wie schwer die Fragen sind</dt><dd>Jede Frage gehört zu einer Klassenstufe. Eltern stellen sie höher, wenn das Kind so weit ist.</dd></div>
+    <div><dt>Was die Uhr niemandem erzählt</dt><dd>Sie hat kein Konto und keine App, die mitliest. Die Software des Herstellers konnte von selbst Kontakt zu Servern aufnehmen. In Owl Watch ist das abgeschaltet, und die Adressen sind gelöscht.</dd></div>
   </dl>
 </div></section>
 
 <section class="after proof"><div class="in">
-  <h2>What works on the wrist today</h2>
-  <p>As of 26 December 2026. Something only counts as done once a real watch has shown it.</p>
+  <h2>Was heute am Handgelenk geht</h2>
+  <p>Stand 26. Dezember 2026. Fertig ist etwas erst, wenn eine echte Uhr es gezeigt hat.</p>
   <div class="three">
-    <div><h3>Seen on the real watch</h3><ul>
-      <li>Screen, touch, button, lamp and bell</li><li>Dice that follow the hand</li><li>Opens by itself after switching on</li><li>Saves settings and drawings on its storage chip</li><li>Audiobooks copied over, every file read back and compared</li></ul></div>
-    <div class="half"><h3>Tested on a computer only</h3><ul>
-      <li>Voice memos with the watch's own recorder</li><li>Calls and SOS with a SIM card</li><li>Coming back by itself after a fault</li></ul></div>
-    <div class="none"><h3>Not built yet</h3><ul>
-      <li>Camera</li></ul></div>
+    <div><h3>Auf der echten Uhr gesehen</h3><ul>
+      <li>Bildschirm, Berührung, Knopf, Lampe und Klingel</li><li>Würfel, die der Hand folgen</li><li>Öffnet sich nach dem Einschalten von selbst</li><li>Speichert Einstellungen und Bilder auf ihrem Speicherchip</li><li>Hörbücher übertragen, jede Datei zurückgelesen und verglichen</li></ul></div>
+    <div class="half"><h3>Nur am Computer getestet</h3><ul>
+      <li>Sprachmemos mit dem Aufnahmegerät der Uhr</li><li>Anrufe und SOS mit SIM-Karte</li><li>Nach einem Fehler von selbst wieder starten</li></ul></div>
+    <div class="none"><h3>Noch nicht gebaut</h3><ul>
+      <li>Kamera</li></ul></div>
   </div>
 </div></section>
 
 <section class="after made"><div class="in">
-  <h2>Two watches, two nights</h2>
-  <p>Owl Watch was made for two children, as a Christmas present. It runs inside the software that the maker put on the watch, in the room where the old games were.</p>
+  <h2>Zwei Uhren, zwei Nächte</h2>
+  <p>Owl Watch ist als Weihnachtsgeschenk für zwei Kinder entstanden. Sie läuft in der Software des Herstellers, an dem Platz, an dem vorher die alten Spiele lagen.</p>
   <ol>
-    <li><b>25 Dec, 0:47</b><span>A cable is found that carries data. The watch and the computer see each other for the first time.</span></li>
-    <li><b>1:21</b><span>A backup of everything, read twice, both copies the same. From here on there is always a way back.</span></li>
-    <li><b>2:31</b><span>Our first program runs, from memory only. Nothing is installed yet.</span></li>
-    <li><b>4:00</b><span>Owl Watch opens inside the old software.</span></li>
-    <li><b>5:12</b><span>Both watches are ready. It is Christmas morning.</span></li>
-    <li><b>26 Dec, 14:02</b><span>After one day on two wrists: drawings stay, notes have tools, dice go up to five, and the fairy tales are on board.</span></li>
+    <li><b>25. Dez, 0:47</b><span>Ein Kabel ist gefunden, das auch Daten überträgt. Uhr und Computer sehen sich zum ersten Mal.</span></li>
+    <li><b>1:21</b><span>Eine Sicherung von allem, zweimal gelesen, beide gleich. Ab hier gibt es immer einen Weg zurück.</span></li>
+    <li><b>2:31</b><span>Unser erstes Programm läuft, nur aus dem Arbeitsspeicher. Installiert ist noch nichts.</span></li>
+    <li><b>4:00</b><span>Owl Watch öffnet sich in der alten Software.</span></li>
+    <li><b>5:12</b><span>Beide Uhren sind fertig. Es ist Weihnachtsmorgen.</span></li>
+    <li><b>26. Dez, 14:02</b><span>Nach einem Tag an zwei Handgelenken: Bilder bleiben erhalten, Notizen haben Werkzeuge, es gibt bis zu fünf Würfel, und die Märchen sind an Bord.</span></li>
   </ol>
 </div></section>
 
 <section class="after asks"><div class="in">
-  <h2>Everything the watch asks</h2>
-  <p>In German, as on the watch. Read it before your children do.</p>
-  <details><summary>Music, art, books, women, nature, manners, history</summary><ul id="facts" lang="de"></ul></details>
-  <details><summary>Countries, their flags and capitals</summary><ul id="lands" lang="de"></ul></details>
-  <details><summary>Words with article, English and French</summary><ul id="words" lang="de"></ul></details>
+  <h2>Alles, was die Uhr fragt</h2>
+  <p>Lies es, bevor deine Kinder es tun.</p>
+  <details><summary>Musik, Kunst, Bücher, Frauen, Natur, Benehmen, Geschichte</summary><ul id="facts" lang="de"></ul></details>
+  <details><summary>Länder, ihre Flaggen und Hauptstädte</summary><ul id="lands" lang="de"></ul></details>
+  <details><summary>Wörter mit Artikel, Englisch und Französisch</summary><ul id="words" lang="de"></ul></details>
 </div></section>
 </main>
 <footer><div class="in">
-  <p>There is no download. Owl Watch fits one single model, and a finished image also contains software that belongs to the maker of the watch.</p>
-  <p>Owl Watch is a private project and has nothing to do with that maker. The typeface is Lexend, under the SIL Open Font License. This page loads nothing from other servers and counts nobody.</p>
+  <p>Es gibt keinen Download. Owl Watch passt nur zu einem einzigen Modell, und eine fertige Version enthält auch Software, die dem Hersteller der Uhr gehört.</p>
+  <p>Owl Watch ist ein privates Projekt und hat mit diesem Hersteller nichts zu tun. Die Schrift ist Lexend, unter der SIL Open Font License. Diese Seite lädt nichts von anderen Servern und zählt niemanden.</p>
 </div></footer>
 
 <script src="owl-core.js"></script>

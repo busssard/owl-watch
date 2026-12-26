@@ -1,9 +1,11 @@
 # Owl Watch
 
-The presentation of Owl Watch, a calm learning watch for children that knows when to stop. Scroll through a school day, the watch goes along.
-The watch on the page is the real program, compiled for the browser.
+Eine Kinderuhr, die weiß, wann Schluss ist. Diese Seite zeigt sie: https://busssard.github.io/owl-watch/
 
-Open `index.html`, no server and no build needed. The page loads nothing from other places.
+Scrolle durch einen Schultag, die Uhr läuft mit. Die Uhr auf der Seite ist das echte Programm, übersetzt für den Browser.
+Zum Ansehen reicht es, `index.html` zu öffnen. Die Seite lädt nichts von anderen Servern.
 
-There is no firmware here: a finished image contains software that belongs to the maker of the watch.
-The typeface is Lexend, see `lexend-OFL.txt`.
+Hier gibt es keine Software für die Uhr selbst: eine fertige Version enthält auch Software, die dem Hersteller gehört.
+Die Schrift ist Lexend, siehe `lexend-OFL.txt`.
+
+In English: [en.html](https://busssard.github.io/owl-watch/en.html), a children's watch that knows when to stop.
