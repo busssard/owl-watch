@@ -3,8 +3,8 @@
 Read on 25 December 2026 from the owner's backup, run in the emulator (`../emu`), without the watch. Grades: **A** run in the emulator and
 seen in the registers, **B** read from caller and body, **C** guess. Addresses are without the Thumb bit.
 
-**There is a real lamp, the original does not only make the screen white.** The owner has seen it on the watch. The emulator shows only registers,
-so that the LED shines after our call is **not proven** until somebody looks at the watch.
+**There is a real lamp, the original does not only make the screen white.** The owner has seen it on the watch, also switched by us:
+in version 1.0 the page Licht switches it on and off (confirmed on the real watch, 25 December 2026). The emulator shows only registers.
 
 ## From the finger to the register: grade A
 

@@ -9,7 +9,7 @@ measurement, or that brings the version without the maker's software further ([R
 | Job | What you need | Where |
 |---|---|---|
 | Run the guided tests on your own A23 and compare | An A23, a data cable, Linux | [BUILD.md](owl_watch/docs/BUILD.md). `sudo ./owl test` and `sudo ./owl test2` write `hw_report.txt` |
-| Find out if vibration motor and torch exist in your model | The watch, a screwdriver, a multimeter | `motor()` and `light()` in `owl_watch/linux/hw/a23.c` |
+| Make the lamp shine without the maker's software (it works in version 1.0), and find out if a vibration motor exists | The watch, for the motor a screwdriver and a multimeter | `torch()` and `motor()` in `owl_watch/linux/hw/a23.c`, [torch.md](owl_watch/stock/notes/torch.md) |
 | Check the I2C pins of the motion sensor (43 clock, 44 data) | A scope or logic analyser | `MOTION[]` in `owl_watch/linux/hw/a23.c` |
 | Read the flash chip name | An A23 | `sudo ./owl_watch/linux/restore id` |
 | For the version that stands alone: sound, saving, sleeping, supervised charging | The watch, a current meter for the charging | `owl_watch/linux/hw/`, `owl_watch/linux/hw/flash_plan.md` |
