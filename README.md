@@ -1,3 +1,5 @@
+<p align="center"><a href="https://busssard.github.io/owl-watch/"><img src="docs/logo.svg" width="160" alt="Owl Watch: the two eyes of an owl, drawn like an infinity sign"></a></p>
+
 # Owl Watch
 
 > **Branch `untested-dev`: version 1.1. It has never run on a real watch, only in the emulator.** For a watch that somebody wears, take the branch `main` (version 1.0, on two real watches).
