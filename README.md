@@ -1,5 +1,9 @@
 # Owl Watch
 
+> **Branch `untested-dev`: version 1.1. It has never run on a real watch, only in the emulator.** For a watch that somebody wears, take the branch `main` (version 1.0, on two real watches).
+>
+> New here: a log on the watch that says after an unexpected restart what was going on, shown in the desktop app, separate time limits for slow steps, the version in the parents' menu.
+
 A children's watch that knows when to stop. **[See it run in your browser](https://busssard.github.io/owl-watch/)** (German, [English](https://busssard.github.io/owl-watch/en.html)).
 
 It runs on the children's watch **"A23"**, board **Y36 / T47 V6.0**, chip **MediaTek MT6261**.

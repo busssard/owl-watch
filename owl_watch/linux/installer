@@ -154,6 +154,15 @@ def books(opt, port):
     if r or not ('Done: ' in text or 'Everything is in the watch already.' in text): raise Stop('The books are not finished. Please read the lines above, then start:  sudo ./installer buecher')
 
 
+def newest(top):
+    """the image with the highest version: v1_1_home.bin before v1_home.bin before mvp7_home.bin. app/update.py has the same rule"""
+    def rank(f):
+        n = os.path.basename(f); m = re.match(r'v(\d+)(?:_(\d+))?(?=_|\.)', n)
+        if m: return 1, int(m[1]), int(m[2] or 0)
+        m = re.match(r'mvp(\d+)', n); return 0, int(m[1]) if m else 0, 0
+    return max((f for f in glob.glob(top + '/backup/images/*_home.bin') if os.path.exists(f + '.sha256')), key=lambda f: (rank(f), os.path.getmtime(f)), default=top + '/backup/images/v1_home.bin')
+
+
 def modem(what): return subprocess.run(['systemctl', what, 'ModemManager'], capture_output=True).returncode == 0
 
 
@@ -167,7 +176,7 @@ def main():
     if len(words) > 1 or words and words[0] not in ('software', 'buecher', 'pruefen'): print(__doc__); return 1
     what = words[0] if words else 'alles'; opt['do'] = {'software': ['software'], 'buecher': ['buecher']}.get(what, ['software', 'buecher'])
     top = opt['project'] = os.path.abspath(opt['project'] or project())
-    opt['image'] = os.path.abspath(opt['image'] or next((f for f in (top + '/backup/images/v1_home.bin', top + '/backup/images/mvp7_home.bin') if os.path.exists(f)), top + '/backup/images/v1_home.bin')); opt['books'] = os.path.abspath(opt['books'] or top + '/hoerbuch')
+    opt['image'] = os.path.abspath(opt['image'] or newest(top)); opt['books'] = os.path.abspath(opt['books'] or top + '/hoerbuch')
     if what != 'buecher' and not os.path.isdir(opt['books']): opt['do'] = [x for x in opt['do'] if x != 'buecher']      # nobody has prepared books, then the software alone
     if what == 'pruefen': look(opt); log.say('\nEverything is ready.'); return 0
     if os.geteuid() and not opt['ports']: raise Stop('Please start with sudo.')

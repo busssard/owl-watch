@@ -21,4 +21,6 @@ Rules for this folder
 | `notes/system.md`, `sym_system.h` | files, clock, sound, recording, camera, motor, light, battery, steps |
 | `notes/boot.md`, `patch.py` | space in flash and memory, how the packed code is changed, start checks |
 | `stock.h`, `port.c` | the hardware layer of Owl Watch on top of these functions |
+| `speicher.h` | settings, drawings and games on the storage chip, and the counter of faults in a row |
+| `protokoll.h`, `emu/protokoll.py` | why did it start again by itself? A trail of the last steps and a log of the starts on the storage chip, no report about the child. The app shows it (`../app/logbook.py`) |
 | `books.h`, `notes/books.md` | audiobooks: the list and the places on the storage chip, playing with the player of the original |

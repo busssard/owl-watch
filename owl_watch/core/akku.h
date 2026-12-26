@@ -145,6 +145,9 @@ static void akku_setup(void)
 	row(1, "Sparen", !sv.akku_from ? "aus" : sv.akku == 2 ? "aus bis Laden" : sv.akku ? "läuft" : "bereit");
 	if (battery >= 0) put(num(b, battery), " %"); else put(b, "?");
 	row(2, charging ? "Akku lädt" : "Akku jetzt", b); if (battery >= 0 || charging) draw_battery(104, 159, WHITE, PANEL);
+	{ char c[40], *q = c; int y, m, d; if (restarts) q = put(num(q, (int)restarts), restarts > 1 ? " Neustarts" : " Neustart"); else q = put(q, "Kein Neustart");      /* by itself, after a fault */
+	  if (restarts_since) { datum(restarts_since / 86400, &y, &m, &d); q = put(num(put(q, " seit "), d), ". "); put(q, MON[m]); }
+	  text(12, 206, c, &F14, restarts ? YELLOW : MIST, 0); text(12, 226, "Version " OWL_VERSION, &F14, SLATE, 0); }
 }
 static void akku_setup_tap(int i)
 {

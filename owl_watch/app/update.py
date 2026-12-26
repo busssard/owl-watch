@@ -17,6 +17,13 @@ VERSION = re.compile(r'[a-z][a-z0-9_]{1,24}'); SEC, ROM, FILES, SIZE = 0x1000, 0
 class Refused(Exception): pass
 
 
+def rank(name):
+    """which version is newer: v1_1_home.bin is 1.1 and comes after every mvp. linux/installer has the same rule"""
+    m = re.match(r'v(\d+)(?:_(\d+))?(?=_|\.|$)', name)
+    if m: return 1, int(m[1]), int(m[2] or 0)
+    m = re.match(r'mvp(\d+)', name); return 0, int(m[1]) if m else 0, 0
+
+
 def pack(version, to):
     if not VERSION.fullmatch(version): raise Refused('Der Name der Version darf nur kleine Buchstaben, Ziffern und _ haben.')
     data = {n: open(os.path.join(ROOT, 'stock' if n == 'image.json' else 'build/stock', n), 'rb').read() for n in PARTS}

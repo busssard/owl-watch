@@ -5,7 +5,7 @@ import gi
 gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1')
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 HERE = os.path.dirname(os.path.realpath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, HERE)
-import client, data, pictures, update
+import client, data, logbook, pictures, update
 
 RATE = 150_000                                                                # bytes a second, measured on a real watch on 26 December 2026
 CSS = '''
@@ -229,6 +229,9 @@ class Window(Adw.ApplicationWindow):
         except ValueError as x: s.say(str(x))
         if s.save: s.draw = data.drawings(*s.save); s.memo = [m for m in data.memos(*s.save) if f'OWL/MEMO/{m["slot"]}.AMR' in s.files]
         s.photos = [p for p in s.files if not p.startswith('OWL/')]
+        if get('OWL/PROTOKOL.DAT'):                                           # what the watch says about its faults, kept here for ever
+            try: _, n = logbook.keep(s.top + '/backup/uhrprotokoll', e['id'], get('OWL/PROTOKOL.DAT'), get('OWL/SPUR')); s.log.keep(f'· the log of the watch: {n} new entries'); s.draw_faults()
+            except OSError as x: s.log.keep(f'· the log of the watch could not be kept: {x.strerror}')
     def after_storage(s):
         s.refresh(); want = [f'OWL/MEMO/{m["slot"]}.AMR' for m in s.memo]
         if want: s.then = None; s.begin('read', do='read', files=want)
@@ -279,7 +282,7 @@ class Window(Adw.ApplicationWindow):
         files = sorted((f for f in glob.glob(s.top + '/backup/images/*.bin') if os.path.exists(f + '.sha256')), key=os.path.getmtime, reverse=True); s.dates = {os.path.basename(f): os.path.getmtime(f) for f in files}
         ALONE.clear(); ALONE.update(n for n in s.dates if n.replace('.bin', '_home.bin') in s.dates)
         r = subprocess.run([sys.executable, ROOT + '/stock/check_safe.py', *files], capture_output=True, text=True, env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}).stdout if files else ''; s.open_ = {}; [s.open_.setdefault(n, []).append(what) for what, n in re.findall(r'^BAD.*?: (.*) \(0x[0-9a-f]+, ([\w.]+)\)$', r, re.M)]; s.safe = set(re.findall(r'^good.*, ([\w.]+)\)$', r, re.M)) - set(s.open_)
-        s.newest = next((n for n in s.dates if n.endswith('_home.bin') and n in s.safe), None); s.draw_software()
+        s.newest = max((n for n in s.dates if n.endswith('_home.bin') and n in s.safe), key=lambda n: (update.rank(n), s.dates[n]), default=None); s.draw_software()
     def draw_software(s):
         empty(s.soft); s.updates = []; s.soft.append(label('Software der Uhr', 'title-2'))
         def row(n, text, *css):
@@ -311,7 +314,23 @@ class Window(Adw.ApplicationWindow):
     # ---------- page 5: the log
     def page_log(s):
         s.lines = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR, top_margin=12, bottom_margin=12, left_margin=14, right_margin=14); s.lines.add_css_class('log'); s.lines.add_css_class('card')
-        return box(box(box(label('Protokoll', 'title-2'), label('Alles, was die App mit der Uhr gemacht hat, ohne Namen und Nummern. Jede Sitzung liegt als Datei in backup/installer.', 'dim-label'), gap=4, hexpand=True), button('Ordner öffnen', lambda: s.open(s.log.dir)), across=True), Gtk.ScrolledWindow(child=s.lines, vexpand=True), margin_top=22, margin_bottom=22, margin_start=26, margin_end=26, gap=16)
+        s.faults = box(gap=12); s.draw_faults()
+        return box(box(label('Von der Uhr', 'title-2'), label('Warum startet die Uhr manchmal von selbst neu? Sie merkt sich, was das Programm gerade tat. Darin stehen nur Seiten und Teile des Programms, nie Namen, Kontakte oder was die Kinder schreiben, malen und sprechen.', 'dim-label'), gap=4),
+            Gtk.ScrolledWindow(child=s.faults, max_content_height=330, propagate_natural_height=True, hscrollbar_policy=Gtk.PolicyType.NEVER),
+            box(box(label('Von der App', 'title-2'), label('Alles, was die App mit der Uhr gemacht hat, ohne Namen und Nummern. Jede Sitzung liegt als Datei in backup/installer.', 'dim-label'), gap=4, hexpand=True), button('Ordner öffnen', lambda: s.open(s.log.dir)), across=True), Gtk.ScrolledWindow(child=s.lines, vexpand=True), margin_top=22, margin_bottom=22, margin_start=26, margin_end=26, gap=16)
+    def draw_faults(s):
+        empty(s.faults); s.known = {}
+        for f in sorted(glob.glob(s.top + '/backup/uhrprotokoll/*.owlg'), key=os.path.getmtime, reverse=True):
+            raw = logbook.entries(open(f, 'rb').read()); es = [logbook.entry(x) for x in raw]; n = os.path.basename(f)[:-5]
+            if not es: continue
+            s.known[n] = raw; name = f'Uhr {n[:4]}'; odd = [e for e in reversed(es) if e['kind'] not in (logbook.HAND, logbook.CABLE)]; r = Adw.ExpanderRow(title=logbook.summary(es), subtitle=f'{name}, zuletzt gelesen {time.strftime("%d.%m.%Y, %H:%M Uhr", time.localtime(os.path.getmtime(f)))}, {len(es)} Starts', expanded=bool(odd))
+            b = Gtk.Button(label='Als Text speichern', valign=Gtk.Align.CENTER, tooltip_text='Zum Schicken an jemanden, der das Programm kennt'); b.connect('clicked', lambda _, n=n, name=name: s.save_faults(n, name)); r.add_action(b)
+            for e in odd[:20]: r.add_row(Adw.ActionRow(title=f'{logbook.when(e["at"])}: {logbook.head(e)}', subtitle='\n'.join(logbook.lines(e)), subtitle_lines=0, title_lines=0))
+            if not odd: r.add_row(Adw.ActionRow(title='Bisher ist nichts passiert.'))
+            g = Adw.PreferencesGroup(); g.add(r); s.faults.append(g)
+        if not s.known: s.faults.append(label('Noch nichts da. Lies den Speicher einer Uhr mit Version 1.1 oder neuer, dann steht es hier.', 'dim-label'))
+    def save_faults(s, n, name):
+        p = s.put('Protokoll', f'{time.strftime("%Y-%m-%d")} Protokoll {name}.txt', logbook.text(name, s.known[n]).encode()); s.say('Gespeichert im Ordner Protokoll.'); s.log.keep('· the log of the watch was saved as text'); return p
     def log_line(s, l):
         b = s.lines.get_buffer(); b.insert(b.get_end_iter(), l + '\n'); s.lines.scroll_to_mark(b.create_mark(None, b.get_end_iter(), False), 0, False, 0, 0)
 

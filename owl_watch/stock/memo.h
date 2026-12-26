@@ -11,23 +11,23 @@ static void memo_done(int result, void *token)  /* from the original, in our tas
 	if (result == SY_SND_GOOD || !m_on || (uint32_t)(uintptr_t)token != m_token) return;
 	m_on = 0; m_token++; os_voice_over(result == SY_SND_END); m_order = os_voice_state();
 }
-static void memo_stop(void) { int was = m_order; m_order = 0; if (m_on) { m_on = 0; m_token++; if (was >> 8 == 1) sy_record_stop(); else sy_sound_stop(); } }
+static void memo_stop(void) { int was = m_order; m_order = 0; if (m_on) { m_on = 0; m_token++; doing(was >> 8 == 1 ? D_MEMO : D_PLAY); if (was >> 8 == 1) sy_record_stop(); else sy_sound_stop(); doing(D_CORE); } }
 static void memo(void)                          /* in every tick behind the core, before books() and sound() */
 {
 	int want = page ? 0 : os_voice_state(), place = want & 0xFF, r = -1;
 	if (want >= 0x300 || place > 9) want = 0;
 	if (want == m_order) return;
 	memo_stop(); if (!want) return;
-	books_stop(); sound_off(); m_order = want;
+	books_stop(); sound_off(); m_order = want; l_before();
 	if (b_chip()) {
-		p_alive();
+		doing(D_MEMO);
 		if (want >> 8 == 1) {
 			if (p_folder() && (sy_attributes(m_path(-1)) >= 0 || sy_mkdir(m_path(-1)) == 0)) {
 				const sy_char *w = m_path(place); if (sy_attributes(w) >= 0) sy_delete(w);
-				m_on = 1; r = sy_record(m_path(place), SY_SND_AMR, 0, memo_done, (void *)(uintptr_t)++m_token);
+				doing(D_MEMO); m_on = 1; r = sy_record(m_path(place), SY_SND_AMR, 0, memo_done, (void *)(uintptr_t)++m_token);
 			}
-		} else if (sy_attributes(m_path(place)) >= 0) { m_on = 1; r = sy_play_file(m_path(place), SY_ONCE, 0, memo_done, (void *)(uintptr_t)++m_token, SY_VOLUME(14), 4); }
-		p_alive();
+		} else if (sy_attributes(m_path(place)) >= 0) { doing(D_PLAY); m_on = 1; r = sy_play_file(m_path(place), SY_ONCE, 0, memo_done, (void *)(uintptr_t)++m_token, SY_VOLUME(14), 4); }
+		doing(D_CORE);
 	}
 	if (r) { m_on = 0; os_voice_over(0); m_order = 0; }
 }

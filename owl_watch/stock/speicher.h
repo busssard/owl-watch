@@ -25,21 +25,20 @@ static const sy_char *p_path(const char *name)
 	w[n] = 0; return w;
 }
 static int p_folder(void) { return sy_attributes(p_path(0)) >= 0 || sy_mkdir(p_path(0)) == 0; }
-static void p_alive(void) { AUTO->busy = ui_ticks() | 1; }      /* each talk with the chip may take its time, only one that hangs is a fault */
 
 /* ---------- the block ---------- */
 static uint32_t p_size(void) { return ((uint32_t)os_save_size() + 3) & ~3u; }
 static int p_head(int which, SaveHead *h)       /* 1: there is a head that could be ours */
 {
-	uint32_t got = 0; int f, ok; p_alive();
+	uint32_t got = 0; int f, ok; doing(D_READ);
 	if ((f = sy_open(p_path(which ? "UHR.B" : "UHR.A"), SY_READ)) <= 0) return 0;
-	ok = sy_read(f, h, sizeof *h, &got) == 0 && got == sizeof *h && h->magic == P_MAGIC && h->size == p_size(); sy_close(f); return ok;
+	ok = sy_read(f, h, sizeof *h, &got) == 0 && got == sizeof *h && h->magic == P_MAGIC && h->size == p_size(); doing(D_READ); sy_close(f); doing(D_CORE); return ok;
 }
 static int p_get(int which, const SaveHead *h)  /* the block into keep.data, 1 if it is whole */
 {
-	uint32_t got = 0; int f, ok; p_alive();
+	uint32_t got = 0; int f, ok; doing(D_READ);
 	if ((f = sy_open(p_path(which ? "UHR.B" : "UHR.A"), SY_READ)) <= 0) return 0;
-	ok = sy_seek(f, sizeof *h, 0) == (int)sizeof *h && sy_read(f, keep.data, h->size, &got) == 0 && got == h->size && sum_of(keep.data, h->size) == h->sum; sy_close(f); return ok;
+	ok = sy_seek(f, sizeof *h, 0) == (int)sizeof *h && sy_read(f, keep.data, h->size, &got) == 0 && got == h->size && sum_of(keep.data, h->size) == h->sum; doing(D_READ); sy_close(f); doing(D_CORE); return ok;
 }
 static int p_read(void)                         /* the newest whole one. 1: it is in the core now */
 {
@@ -56,37 +55,37 @@ static void p_write(void)
 	static SaveHead h; uint32_t done = 0, n = p_size(); int f, ok;
 	if (p_state != P_OK || p_bad > 5 || n > SHELF || !b_chip()) return;
 	shelf(); if (keep.sum == p_sum) return;
-	p_alive(); if (!p_folder()) { p_bad++; return; }
+	doing(D_WRITE); if (!p_folder()) { p_bad++; return; }
 	h.magic = P_MAGIC; h.size = n; h.count = p_count + 1; h.sum = keep.sum;
-	p_alive(); f = sy_open(p_path(p_which ? "UHR.B" : "UHR.A"), SY_CREATE); if (f <= 0) { p_bad++; return; }
-	ok = sy_write(f, &h, sizeof h, &done) == 0 && done == sizeof h; p_alive();
-	ok = ok && sy_write(f, keep.data, n, &done) == 0 && done == n; p_alive();
-	ok = sy_close(f) >= 0 && ok;
+	doing(D_WRITE); f = sy_open(p_path(p_which ? "UHR.B" : "UHR.A"), SY_CREATE); if (f <= 0) { p_bad++; return; }
+	ok = sy_write(f, &h, sizeof h, &done) == 0 && done == sizeof h; doing(D_WRITE);
+	ok = ok && sy_write(f, keep.data, n, &done) == 0 && done == n; doing(D_WRITE);
+	ok = sy_close(f) >= 0 && ok; doing(D_CORE);
 	if (!ok) { p_bad++; return; }                /* the same file again next time, the good one stays */
 	p_bad = 0; p_count++; p_sum = keep.sum; p_which = !p_which; p_saved++;
 }
 /* ---------- the counter of the faults ---------- */
-static uint32_t p_tries(void) { uint32_t v[2] = {0, 0}, got = 0; int f = sy_open(p_path("START"), SY_READ); if (f <= 0) return 0; if (sy_read(f, v, 8, &got) || got != 8 || v[1] != ~v[0]) v[0] = 0; sy_close(f); return v[0]; }
+static uint32_t p_tries(void) { uint32_t v[2] = {0, 0}, got = 0; int f; doing(D_FAULTS); f = sy_open(p_path("START"), SY_READ); if (f <= 0) return 0; if (sy_read(f, v, 8, &got) || got != 8 || v[1] != ~v[0]) v[0] = 0; sy_close(f); doing(D_CORE); return v[0]; }
 static void p_tried(uint32_t n)
 {
-	uint32_t v[2], done; int f; v[0] = n; v[1] = ~n; p_alive();
+	uint32_t v[2], done; int f; v[0] = n; v[1] = ~n; doing(D_FAULTS);
 	if (!p_folder() || (f = sy_open(p_path("START"), SY_CREATE)) <= 0) return;
-	sy_write(f, v, 8, &done); sy_close(f); keep.faults = n; p_alive();
+	doing(D_FAULTS); sy_write(f, v, 8, &done); doing(D_FAULTS); sy_close(f); keep.faults = n; doing(D_CORE);
 }
 static void p_ask(void)                         /* at the start, and again every second until the chip is ready */
 {
 	if (p_state != P_ASK || !b_chip()) return;
 	if (keep.faults >= P_WITHOUT) { p_state = P_NEVER; return; }
-	if (!ST_RESTARTED && p_tries()) p_tried(0);   /* switched on by hand: counted anew */
+	if (!ST_RESTARTED && (keep.found = p_tries()) != 0) p_tried(0);   /* switched on by hand: counted anew */
 	p_state = P_OK; if (p_read() && keep.faults >= P_CAREFUL) os_careful();
 }
 
 static int p_may_start(void)                    /* before begin(). 0: not now */
 {
-	uint32_t n; keep.faults = 0; if (!ST_RESTARTED) return 1;     /* switched on by hand */
+	uint32_t n; keep.faults = keep.found = 0; if (!ST_RESTARTED) return 1;     /* switched on by hand */
 	if (!b_chip()) return !AUTO->self;           /* nobody can count: only when somebody opens it. By itself it is asked again in a few seconds */
-	n = p_tries(); if (n >= P_ENOUGH && AUTO->self) { AUTO->on = 0; return 0; }
-	p_tried(n + 1); return 1;
+	n = p_tries(); if (n >= P_ENOUGH && AUTO->self) { AUTO->on = 0; if (n == P_ENOUGH) { p_tried(n + 1); l_shut(n + 1); } return 0; }      /* counted first: if the log is what goes wrong, it is not tried again */
+	p_tried(n + 1); keep.found = n + 1; return 1;
 }
 static void p_lasted(void) { if (keep.faults && b_chip()) p_tried(0); }      /* a minute without a fault */
 

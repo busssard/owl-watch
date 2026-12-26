@@ -152,15 +152,15 @@ class Helper:
 
     @staticmethod
     def may_read(p, private):
-        """the memos, the saved block, the lists of the books, and what the family made with the old software"""
-        return re.fullmatch(r'OWL/MEMO/\d\.AMR|OWL/UHR\.[AB]|OWL/HOEREN/LISTE\d{0,3}\.BIN', p) or not p.startswith('OWL/') and any(x.lower() in private for x in p.split('/')[:-1])
+        """the memos, the saved block, the log of the faults, the lists of the books, and what the family made with the old software"""
+        return re.fullmatch(r'OWL/MEMO/\d\.AMR|OWL/UHR\.[AB]|OWL/PROTOKOL\.DAT|OWL/SPUR|OWL/HOEREN/LISTE\d{0,3}\.BIN', p) or not p.startswith('OWL/') and any(x.lower() in private for x in p.split('/')[:-1])
 
     def storage(self, c):
         def work(b, vol, look, w):
             allf = {'/'.join(p): v for p, v in vol.files.items()}; private = b.bilder.PRIVATE
             files = [{'path': p, 'size': v[0], 'day': v[2][1], 'hour': v[2][0]} for p, v in allf.items() if self.may_read(p, private)]
             for f in files:
-                if f['path'].startswith(('OWL/UHR', 'OWL/HOEREN')): f['data'] = base64.b64encode(vol.content(tuple(f['path'].split('/')))).decode()
+                if f['path'].startswith(('OWL/UHR', 'OWL/HOEREN', 'OWL/PROTOKOL', 'OWL/SPUR')): f['data'] = base64.b64encode(vol.content(tuple(f['path'].split('/')))).decode()
             tell('storage', id=hashlib.sha256(w.name.encode()).hexdigest()[:12], files=files, books=sorted({p[2] for p in vol.files if p[:2] == b.PLACE and len(p) == 4}), free=len(vol.free) * vol.spc * 512, total=vol.count * vol.spc * 512)
         self.with_chip(work); return 'read'
 

@@ -14,22 +14,33 @@ _l = SourceFileLoader('test_buecher', HW + '/test_buecher.py'); tb = module_from
 try: _l.exec_module(tb)
 except SystemExit: pass
 os.environ.setdefault('FFMPEG', next(iter(glob.glob(os.environ.get('OWL_HOME', '~') + '/.cache/owl-tools/ffm/imageio_ffmpeg/binaries/ffmpeg-*')), ''))
-import data, fat16, fields, update, window
+import data, fat16, fields, logbook, update, window
 from picture import shot
 from t_restore import Watch, Nor
 from gi.repository import Adw, GLib, Gtk
-OLD, NEW = 'mvp5_neu_home.bin', 'mvp7_home.bin'
+OLD, NEW = 'v1_home.bin', 'v1_1_home.bin'
 
 
 def check(t, ok, more=''): print(('  good  ' if ok else '  BAD   ') + t, more, flush=True); ok or bad.append(t)
 def read(p): return open(p, 'rb').read()
 
 
+def seal(b):
+    b, s = bytearray(b.ljust(512, b'\0')), 0
+    for x in struct.unpack_from('<126I', b, 8): s = ((s << 5 | s >> 27) + x) & 0xFFFFFFFF
+    struct.pack_into('<I', b, 4, s ^ 0xFFFFFFFF); return bytes(b)
+def made_log():
+    """what a watch with one fault has on its chip (stock/protokoll.h): switched on, then restarted by itself while a memo was recorded"""
+    t = 851612400; step = b''.join(struct.pack('<I5H2B', t + 60 * i, 60 * i, w, r, 1500, 14, 71 - i, 1) for i, (w, r) in enumerate(((0, 0), (3, 0), (26, 0), (26, 2))))
+    slow = struct.pack('<16H', 0, 41, 9, 12, 733, 8, 0, 0, 0, 2210, 0, 0, 38, 0, 0, 0); trail = struct.pack('<8I6H4B', logbook.TRAIL, 0, 0x101, 1, 0, t, t, t + 180, 0, 187, 3, 9, 41, 3, 0, 4, 0, 0) + slow + step
+    e = [struct.pack('<7IH3B', logbook.ENTRY, 0, 0, 0x101, t, 0, t, 0, 0, 72, 4), struct.pack('<7IH3B', logbook.ENTRY, 0, 1, 0x101, t + 201, 1, t, 1, 2, 68, 0).ljust(40, b'\0') + trail]; return b''.join(map(seal, e)), seal(trail)
+
+
 def prepare():
     for d in ('images', 'uhr2'): os.makedirs(f'{TOP}/backup/{d}', exist_ok=True)
     for f in glob.glob(REAL + '/backup/images/*.bin*') + glob.glob(REAL + '/backup/firmware_original.bin*') + glob.glob(REAL + '/backup/uhr2/firmware_original.bin*'):
         t = TOP + f[len(REAL):]; os.path.lexists(t) or os.symlink(f, t)
-    for f in glob.glob(TOP + '/backup/images/mvp8*'): os.remove(f)
+    for f in glob.glob(TOP + '/backup/images/v1_2*') + glob.glob(TOP + '/backup/uhrprotokoll/*'): os.remove(f)
     H = TOP + '/hoerbuch'; tb.make_books(H); import hoerbuch, json, zlib; d = read(H + '/LISTE.BIN'); w = struct.unpack(f'<{len(d) // 4}I', d); text = lambda a: d[a:d.index(b'\0', a)].decode()
     for i in range(w[4]):                                                     # the sheets that tools/hoerbuch.py writes, for the made up books. The real ones are only shown
         q = w[(w[5] + 32 * i) // 4:][:8]; at = H + '/' + text(q[1]); n = q[6]; json.dump({'name': text(q[0]), 'key': q[2], 'kapitel': [[text(w[(w[7] + 8 * (q[3] + k)) // 4]), w[(w[7] + 8 * (q[3] + k)) // 4 + 1]] for k in range(q[4])], 'ms': list(w[w[9] // 4 + q[5]:][:n]), 'bytes': [os.path.getsize(f'{at}/{k + 1:03}.MP3') for k in range(n)], 'bild': d[q[7]:q[7] + 5032].hex() if q[7] else '', 'stufe': 'mittel'}, open(at + '/BUCH.TXT', 'w'))
@@ -38,12 +49,12 @@ def prepare():
     subprocess.run(['gcc', '-std=gnu99', '-w', '-I' + ROOT, HERE + '/block.c', *[f'{ROOT}/core/{x}.c' for x in ('gfx', 'font', 'inhalt')], '-lm', '-o', B + '/block'], check=True); subprocess.run([B + '/block', B], check=True)
     f = data.ffmpeg(); amr = {}
     for i in range(2): p = f'{B}/{i}.amr'; subprocess.run([f, '-y', '-v', 'error', '-f', 'lavfi', '-i', f'sine=frequency={440 + 220 * i}:duration={3 + 2 * i}', '-ar', '8000', '-ac', '1', '-c:a', 'libopencore_amrnb', p]); amr[i] = read(p) if os.path.exists(p) and os.path.getsize(p) else b'#!AMR\n' + bytes([0x3C]) + bytes(31)
-    chip = tb.fresh('chip'); c = fat16.File(chip, True); v = fat16.Volume(c.read, c.blocks); fat16.carry_out(fat16.Plan(v, {('OWL', 'UHR.A'): read(B + '/UHR.A'), ('OWL', 'UHR.B'): read(B + '/UHR.B'), ('OWL', 'MEMO', '0.AMR'): amr[0], ('OWL', 'MEMO', '1.AMR'): amr[1]}, 1.79e9), c.write); c.close(); return chip, B, amr
+    chip = tb.fresh('chip'); c = fat16.File(chip, True); v = fat16.Volume(c.read, c.blocks); fat16.carry_out(fat16.Plan(v, {('OWL', 'UHR.A'): read(B + '/UHR.A'), ('OWL', 'UHR.B'): read(B + '/UHR.B'), ('OWL', 'PROTOKOL.DAT'): made_log()[0], ('OWL', 'SPUR'): made_log()[1], ('OWL', 'MEMO', '0.AMR'): amr[0], ('OWL', 'MEMO', '1.AMR'): amr[1]}, 1.79e9), c.write); c.close(); return chip, B, amr
 
 
 def main():
     chip, B, amr = prepare(); first = read(REAL + '/backup/uhr2/firmware_original.bin'); flash = first[:0xA000] + read(f'{REAL}/backup/images/{OLD}')[0xA000:0x3D5000] + first[0x3D5000:]; new = read(f'{REAL}/backup/images/{NEW}')
-    nor = Nor(flash, jid=0xEF4016); w = Watch(nor); m, sl = pty.openpty(); tty.setraw(m); tty.setraw(sl); go = threading.Event()
+    pieces = sum(flash[a:a + 4096] != new[a:a + 4096] for a in range(0xA000, 0x3D5000, 4096)); nor = Nor(flash, jid=0xEF4016); w = Watch(nor); m, sl = pty.openpty(); tty.setraw(m); tty.setraw(sl); go = threading.Event()
     def serve():
         go.wait()
         try: w.serve(m)
@@ -69,8 +80,8 @@ def main():
     def story():
         yield 900; W = win(); yield from pic('1_uhr'); check('newest version', W.newest == NEW, W.newest)
         W.start_software(W.newest); yield from until(lambda: head() == 'Warte auf die Uhr'); yield from pic('2_warten'); press('Abbrechen'); ok = yield from until(lambda: not W.task, 15); check('waiting can be cancelled', ok)
-        W.start_software(W.newest); yield from until(lambda: head() == 'Warte auf die Uhr'); go.set(); ok = yield from until(lambda: 'ist bereit' in head()); check('compared, the version is known', ok and W.w['watch'] == 2 and W.w['pieces'] == 70, W.w); yield from pic('3_gefunden')
-        check('nothing written before the question', nor.er == nor.pp == 0); press('MVP 7 jetzt schreiben'); yield from until(lambda: 'geschrieben' in head() and W.panel.bar.get_fraction() > .4); check('cannot be closed while it writes', W.closing() is True); W.stop.__self__.helper.send(do='stop'); yield from pic('4_schreiben')
+        W.start_software(W.newest); yield from until(lambda: head() == 'Warte auf die Uhr'); go.set(); ok = yield from until(lambda: 'ist bereit' in head()); check('compared, the version is known', ok and W.w['watch'] == 2 and W.w['pieces'] == pieces, W.w); yield from pic('3_gefunden')
+        check('nothing written before the question', nor.er == nor.pp == 0); press('Version 1.1 jetzt schreiben'); yield from until(lambda: 'geschrieben' in head() and W.panel.bar.get_fraction() > .4); check('cannot be closed while it writes', W.closing() is True); W.stop.__self__.helper.send(do='stop'); yield from pic('4_schreiben')
         ok = yield from until(lambda: 'schau auf die Uhr' in head(), 90); d = bytes(nor.d); check('written: the program is the new one, bootloaders and the area with the IMEI as before', ok and d[0xA000:0x3D5000] == new[0xA000:0x3D5000] and d[:0xA000] == flash[:0xA000] and d[0x3D5000:] == flash[0x3D5000:] and not nor.bad); yield from pic('5_geschrieben'); press('Ja, alles gut'); yield 200; W.panel.hide()
         W.start_storage(); ok = yield from until(lambda: W.chip and not W.task and head() == 'Gelesen' or not W.task and W.chip and len(W.sound) == 2, 60); check('storage read', ok, (len(W.draw), len(W.memo), len(W.photos), W.chip and W.chip['books'])); check('memos came over whole', W.sound == {f'OWL/MEMO/{i}.AMR': amr[i] for i in amr}); W.panel.hide(); yield from pic('6_von_der_uhr')
         W.save_all(); yield from until(lambda: len(glob.glob(OUT + '/saved/Sprachmemos/*.wav')) == 2, 20); got = sorted(os.path.relpath(x, OUT + '/saved') for x in glob.glob(OUT + '/saved/*/*')); check('notes, painted face and memos are saved', len(got) == 7, got)
@@ -83,9 +94,10 @@ def main():
         W.stack.set_visible_child_name('software'); W.old.set_expanded(True); yield from pic('10_software'); W.go_back('mvp3_mastermind.bin'); yield 700; check('an unsafe version needs a tick', not W.dialog.yes.get_sensitive()); check('the warning says what is really on', len(W.risks('mvp3_mastermind.bin')[0]) == 3 and W.risks('mvp5_neu_home.bin') == ([], True), (W.risks('mvp3_mastermind.bin'), W.risks('mvp5_neu_home.bin'))); shot(W.dialog, OUT + '/11_nicht_sicher.png'); W.dialog.close()
         W.helper.send(do='software', image='mvp3_mastermind.bin'); W.task = 'software'; W.want = 'mvp3_mastermind.bin'; ok = yield from until(lambda: not W.task, 20); check('the helper itself refuses it too', 'unerwünschte' in W.panel.text.get_text(), W.panel.text.get_text())
         W.helper.send(do='software', image='../../../etc/passwd'); W.task = 'software'; yield from until(lambda: not W.task, 20); check('a path is no image', 'no such image' in W.panel.text.get_text()); W.panel.hide()
-        update.pack('mvp8', OUT + '/mvp8.owl'); W.take_update(OUT + '/mvp8.owl'); ok = yield from until(lambda: 'mvp8_home.bin' in W.dates, 60); check('a new version is built here from our parts and the own backup', ok and W.newest == 'mvp8_home.bin' and read(TOP + '/backup/images/mvp8_home.bin') == new, W.newest); yield from pic('12_neue_version'); W.panel.hide()
-        d = bytearray(read(OUT + '/mvp8.owl')); d[len(d) // 2] ^= 1; open(OUT + '/kaputt.owl', 'wb').write(d); W.take_update(OUT + '/kaputt.owl'); ok = yield from until(lambda: 'nicht angenommen' in head(), 30); check('a damaged file is refused', ok, W.panel.text.get_text()); W.panel.hide()
-        W.stack.set_visible_child_name('log'); yield from pic('13_protokoll')
+        update.pack('v1_2', OUT + '/v1_2.owl'); W.take_update(OUT + '/v1_2.owl'); ok = yield from until(lambda: 'v1_2_home.bin' in W.dates, 60); check('a new version is built here from our parts and the own backup', ok and W.newest == 'v1_2_home.bin' and read(TOP + '/backup/images/v1_2_home.bin') == new, W.newest); yield from pic('12_neue_version'); W.panel.hide()
+        d = bytearray(read(OUT + '/v1_2.owl')); d[len(d) // 2] ^= 1; open(OUT + '/kaputt.owl', 'wb').write(d); W.take_update(OUT + '/kaputt.owl'); ok = yield from until(lambda: 'nicht angenommen' in head(), 30); check('a damaged file is refused', ok, W.panel.text.get_text()); W.panel.hide()
+        W.stack.set_visible_child_name('log'); yield from pic('13_protokoll'); f = glob.glob(TOP + '/backup/uhrprotokoll/*.owlg'); check('the log of the watch is kept on the computer', len(f) == 1 and read(f[0]) == made_log()[0]); logbook.keep(os.path.dirname(f[0]), os.path.basename(f[0])[:-5], made_log()[0]); check('nothing twice', read(f[0]) == made_log()[0])
+        p = W.save_faults(*next((n, 'Uhr ' + n[:4]) for n in W.known)); x = open(p, encoding='utf8').read(); check('as text: once by itself, while a memo was recorded, and what took long', 'Ein Mal von selbst neu gestartet' in x and 'Zuletzt offen: Sprachmemo, eine Aufnahme lief' in x and 'Aufnahme 2,2 s' in x, x.split('\n')[4:10])
 
     s = story()
     def step():

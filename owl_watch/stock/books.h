@@ -35,9 +35,9 @@ static int b_chip(void) { return !sy_pc_has_chip() && sy_drive_ready(SY_DRIVE_CA
 /* ---------- places ---------- */
 static int b_get(int which)                     /* one block into b_block, 1 if all of it came */
 {
-	uint32_t got = 0, n = (uint32_t)os_hear_save_size(); int f = sy_open(b_file(which ? "ORTE.B" : "ORTE.A", 0), SY_READ), ok;
+	uint32_t got = 0, n = (uint32_t)os_hear_save_size(); int f, ok; doing(D_PLACES); f = sy_open(b_file(which ? "ORTE.B" : "ORTE.A", 0), SY_READ);
 	if (f <= 0 || n > B_BLOCK) return 0;
-	ok = sy_read(f, b_block, n, &got) == 0 && got == n; sy_close(f); return ok;
+	ok = sy_read(f, b_block, n, &got) == 0 && got == n; sy_close(f); doing(D_CORE); return ok;
 }
 static int b_take(int which) { if (!b_get(which)) return 0; copy(os_hear_save(), b_block, (uint32_t)os_hear_save_size()); return os_hear_loaded(); }
 static void b_places(void)                      /* once after the start. The second number of the block counts the savings */
@@ -51,10 +51,10 @@ static void b_write(void)
 	uint32_t n = (uint32_t)os_hear_save_size(), done = 0; int f;
 	if (os_hear_save_now()) b_save = 1;
 	if (!b_save || !b_loaded || b_state != B_READY || !b_chip()) return;
-	b_save = 0; copy(b_block, os_hear_save(), n);
+	b_save = 0; copy(b_block, os_hear_save(), n); doing(D_PLACES);
 	f = sy_open(b_file(b_which ? "ORTE.B" : "ORTE.A", 0), SY_CREATE); if (f <= 0) return;
-	if (sy_write(f, b_block, n, &done) == 0 && done == n) b_which = !b_which;      /* otherwise the same one again, the good one stays */
-	sy_close(f);
+	doing(D_PLACES); if (sy_write(f, b_block, n, &done) == 0 && done == n) b_which = !b_which;      /* otherwise the same one again, the good one stays */
+	doing(D_PLACES); sy_close(f); doing(D_CORE);
 }
 
 /* ---------- the list ---------- */
@@ -67,14 +67,14 @@ static int b_newest(void)                       /* its name to b_name. The time 
 	while (more) {
 		t = (uint32_t)(e.other[12] | e.other[13] << 8) << 16 | (uint32_t)(e.other[10] | e.other[11] << 8);
 		if (!(e.attributes & 0x18) && (!b_name[0] || t >= best)) { best = t; for (i = 0; i < 31 && w[i]; i++) b_name[i] = w[i]; b_name[i] = 0; }
-		more = sy_find_next(h, &e, w, sizeof w) == 0;
+		doing(D_LIST); more = sy_find_next(h, &e, w, sizeof w) == 0;
 	}
 	if (h > 0) sy_find_close(h);
 	return b_name[0] != 0;
 }
 static void b_list(void)                        /* one step in each tick */
 {
-	uint32_t from = COUNTER, got, n, size; int f, bad = 0;
+	uint32_t from = COUNTER, got, n, size; int f, i, bad = 0;
 	if (b_state == B_READY) { if (ms - b_looked >= 1000) { b_looked = ms; if (sy_pc_has_chip()) { b_forget(1); b_state = B_LOOK; } } return; }
 	if (b_opened != t_open) { b_opened = t_open; if (b_state == B_NONE) b_state = B_LOOK; }
 	if (b_state == B_NONE && b_absent) { if (ms - b_looked >= 1000) { b_looked = ms; if (sy_pc_has_chip()) b_state = B_LOOK; } return; }      /* that only reads a byte in the memory */
@@ -83,25 +83,25 @@ static void b_list(void)                        /* one step in each tick */
 	if (!b_chip()) { b_state = B_LOOK; return; }     /* the PC has it, or no chip: a look twice a second costs nothing */
 	if (b_state != B_READ) {
 		if (!b_loaded) b_places();
-		if (!b_newest()) { b_failed(); return; }
+		doing(D_LIST); i = b_newest(); doing(D_CORE); if (!i) { b_failed(); return; }
 		b_state = B_READ; b_at = b_size = 0; return;
 	}
-	if ((f = sy_open(b_file(0, b_name), SY_READ)) <= 0) { b_failed(); return; }
+	doing(D_LIST); if ((f = sy_open(b_file(0, b_name), SY_READ)) <= 0) { b_failed(); return; }
 	if (sy_size(f, &size) != 0 || size < 44 || size > B_MOST || size & 3 || (b_at && (size != b_size || sy_seek(f, (int)b_at, 0) != (int)b_at))) bad = 1;
 	if (!bad && !b_at) { b_forget(1); b_size = size; if (!(keep.books = sy_alloc(SY_OWL_ID, size, 0, "owl", 2, 1))) bad = 1; }
 	while (!bad && b_at < b_size) {
 		n = b_size - b_at; if (n > B_PIECE) n = B_PIECE;
-		got = 0; if (sy_read(f, (uint8_t *)keep.books + b_at, n, &got) != 0 || got != n) bad = 1;
+		doing(D_LIST); got = 0; if (sy_read(f, (uint8_t *)keep.books + b_at, n, &got) != 0 || got != n) bad = 1;
 		b_at += n; if (COUNTER - from > B_TIME) break;
 	}
-	sy_close(f);
+	doing(D_LIST); sy_close(f); doing(D_CORE);
 	if (bad) { b_failed(); return; }
 	if (b_at >= b_size) { if (os_books(keep.books, b_size)) b_state = B_READY; else b_failed(); }
 }
 
 /* ---------- playing ---------- */
 static void books_play(void);
-static void books_stop(void) { if (b_on) { b_on = 0; b_token++; sy_sound_stop(); } b_order = 0; }
+static void books_stop(void) { if (b_on) { b_on = 0; b_token++; doing(D_BOOK); sy_sound_stop(); doing(D_CORE); } b_order = 0; }
 static void books_done(int result, void *token) /* from the original, in our task */
 {
 	int order = b_order;
@@ -119,17 +119,18 @@ static void books_play(void)
 		books_stop(); if (!want) return;
 		b_order = want; b_heard = os_hear_from(); b_asked = b_moved = ms; b_loud = os_hear_volume();
 		if (!b_chip()) { b_state = B_LOOK; b_forget(1); b_order = 0; return; }
+		b_on = 1; l_before(); b_on = 0; doing(D_BOOK);
 		if (sy_attributes(b_file(os_hear_file(), 0)) < 0) { b_order = 0; os_hear_end(want, 0); return; }
-		b_on = 1; r = sy_play_part(b_path, b_heard, 0, SY_ONCE, 0, books_done, (void *)(uintptr_t)++b_token, SY_VOLUME(b_loud), 4);      /* 4 as in the music player of the original */
-		if (r == 0) return;
+		doing(D_BOOK); b_on = 1; r = sy_play_part(b_path, b_heard, 0, SY_ONCE, 0, books_done, (void *)(uintptr_t)++b_token, SY_VOLUME(b_loud), 4);      /* 4 as in the music player of the original */
+		doing(D_CORE); if (r == 0) return;
 		b_on = 0; b_order = 0; if (r == SY_SND_BUSY) b_free = (ms + 3000) | 1; else os_hear_end(want, 0);
 		return;
 	}
 	if (!b_on) return;
 	if ((r = os_hear_volume()) != b_loud) { b_loud = r; sy_volume(6, SY_VOLUME(r)); }
 	if (ms - b_asked < 1000) return;
-	b_asked = ms;
-	if (sy_sound_place(&at) == 0 && at != b_heard) { b_heard = at; b_moved = ms; b_tries = 0; os_hear_at(b_order, at); }
+	b_asked = ms; doing(D_BOOK); r = sy_sound_place(&at); doing(D_CORE);
+	if (r == 0 && at != b_heard) { b_heard = at; b_moved = ms; b_tries = 0; os_hear_at(b_order, at); }
 	else if (ms - b_moved > B_STUCK) { want = b_order; books_stop(); if (++b_tries > 2) { b_tries = 0; os_hear_end(want, 0); } else b_free = (ms + 1000) | 1; }      /* once more from the last place, twice */
 }
 static void books(void)                         /* in every tick behind the core and before sound(), so that what stops here cannot stop a bell that has just begun */

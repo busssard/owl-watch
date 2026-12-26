@@ -24,7 +24,7 @@ static void sound_done(int result, void *piece) /* from the original, in our tas
 	if (result == SY_SND_GOOD || (uint32_t)(uintptr_t)piece != w_piece) return;
 	w_on = 0; w_rest = ms = sy_ms(); if (result == SY_SND_END && open) sound_next();
 }
-static void sound_stop(void) { if (w_on) { w_on = 0; w_piece++; sy_sound_stop(); } w_fade = 0; }
+static void sound_stop(void) { if (w_on) { w_on = 0; w_piece++; doing(D_SOUND); sy_sound_stop(); doing(D_CORE); } w_fade = 0; }
 static void sound_off(void) { sound_stop(); if (wave) { sy_free(wave, 0, 0, 0); wave = 0; } }      /* our screen is left, or everything is silent */
 static void sound_write(uint32_t to)            /* up to number to */
 {
@@ -44,8 +44,8 @@ static void sound_next(void)                    /* a new piece, if there is anyt
 	for (p = (uint32_t *)(wave->v + ((w_made - w_first) & ~1u)), end = (uint32_t *)(wave->v + S_LEN), i = (int)(w_made - w_first) & 1; p < end; p++) { *p = i ? *p & 0xFFFF : 0; i = 0; }      /* silence, in case a tick comes late */
 	for (i = 0; i < 11; i++) wave->head[i] = KOPF[i];
 	i = (int)(w_end - w_first) * 2; wave->head[1] += (uint32_t)i; wave->head[10] = (uint32_t)i;
-	w_on = sy_play_memory(wave, 44 + (uint32_t)i, SY_SND_WAV, SY_ONCE, sound_done, (void *)(uintptr_t)++w_piece, SY_VOLUME(S_VOLUME), 4) == 0;      /* 4 as in both places of the original that call this */
-	if (!w_on) w_rest = ms;
+	doing(D_SOUND); w_on = sy_play_memory(wave, 44 + (uint32_t)i, SY_SND_WAV, SY_ONCE, sound_done, (void *)(uintptr_t)++w_piece, SY_VOLUME(S_VOLUME), 4) == 0;      /* 4 as in both places of the original that call this */
+	doing(D_CORE); if (!w_on) w_rest = ms;
 }
 static void sound(void)                         /* in every tick after the core */
 {

@@ -79,6 +79,9 @@ int       os_camera_side(void);      /* which camera the child wants to see: 0 t
 void      os_voice(int present);     /* 1 if the hardware layer can record and play memos, + 2 if it can hand over samples for the piano, see os_record() */
 void      os_voice_over(int good);   /* 1: the memo was played to its end. 0: recording or playing did not work, nothing is kept */
 void      os_back_time(uint32_t ms); /* so long after the glass went dark waking leads back to the page that was open. 0, as after the start of the program: always to the clock */
+int       os_where(void);            /* the number of the page that is open, and whether a game is thinking: only for the log of the faults, see stock/protokoll.h */
+int       os_thinks(void);
+void      os_restarts(uint32_t n, uint32_t since);   /* how often the watch had to start again by itself, since when (seconds since 2000). The parents see it under "Akku" */
 void      os_careful(void);          /* after several faults in a row, behind os_loaded(): puts running games and the picture on the clock away, keeps the rest */
 int       os_voice_state(void);      /* 0 quiet, 0x100 + place: record there, 0x200 + place: play it, 0x300: record for the piano, see os_record() */
 void      os_steps(uint32_t total);  /* running total of the motion sensor */

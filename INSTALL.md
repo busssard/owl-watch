@@ -43,7 +43,7 @@ python3 tools/inhalt.py
 
 ```
 mkdir -p ../backup/images
-OWL_TEILE=-DMIT_TELEFON=0 ./stock/build.sh ../backup/firmware_original.bin ../backup/images/v1_home.bin
+OWL_TEILE=-DMIT_TELEFON=0 ./stock/build.sh ../backup/firmware_original.bin ../backup/images/v1_1_home.bin
 ```
 
 If it says **"the backup is another version or damaged"**, your watch has other software than ours. Stop here: nothing is broken, but it needs porting.
@@ -56,7 +56,7 @@ It prints every change. At the end `check_safe.py` lists the functions of the ma
 
 ```
 cd stock/emu
-python3 play.py ../../../backup/images/v1_home.bin --brom brom.bin --nm ../../build/stock/owl.nm --out /tmp/owl
+python3 play.py ../../../backup/images/v1_1_home.bin --brom brom.bin --nm ../../build/stock/owl.nm --out /tmp/owl
 cd ../..
 ```
 

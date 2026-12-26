@@ -22,6 +22,8 @@
  * Left out in this stage: the cameras. */
 #include "stock.h"
 #include "../core/owl.h"
+#include "../core/version.h"
+#include <stddef.h>
 
 #define TICK        40              /* ms, about 24 pictures per second */
 #define TICK_DARK   5000            /* while the glass is off. It wakes the chip, so not more often than needed */
@@ -97,6 +99,7 @@ static struct {
 	uint32_t boot, ticks, seconds;              /* to see whether the watch was started again meanwhile */
 	uint32_t size, sum, data[SHELF / 4];        /* the settings, copied every minute and when we leave. For a new begin() without a restart */
 	void *books;                                /* the list of the books in the memory pool. Here, so that a new begin() can give it back */
+	uint32_t found;                             /* what the counter on the chip said at the start, protokoll.h */
 	uint32_t faults;                            /* in a row, speicher.h. Counted before begin(), so it must not be cleared there */
 	const uint32_t *phone[3];                   /* whose functions got the events of calls before ours, telefon.h */
 } keep __attribute__((section(".keep")));
@@ -115,7 +118,19 @@ static void copy(void *to, const void *from, uint32_t bytes)     /* both at a mu
 static int open, by_parents /* the button went down on a page behind the PIN */, waking /* the button is down, but nobody has told us */, dark, page, finger, fx, fy, held, was_key, asked_off, fresh, level, old_level, lamp_on;
 static uint32_t used, t_light, go_dark;     /* go_dark: when a short press on the clock has asked for the dark */
 static uint32_t ms, now, t_clock, t_slow, t_steps, t_shelf, t_key, t_page, t_ring, t_open, last_tick, longest, took_from;
-static uint32_t content[CONTENT_MAX / 4], p_saved; static int p_bad;      /* the last two: speicher.h */
+static uint32_t content[CONTENT_MAX / 4], p_saved, l_long, l_born; static int p_bad;      /* p_: speicher.h. l_: protokoll.h, the longest call since the last step, and when the program began */
+
+/* ---------- what is being done now, for the guard and for the log (protokoll.h) ----------
+ * Every talk with the storage chip or with the sound of the original can take its time, and only one that hangs is a fault. So the time of the guard begins anew with each of them, and it gets
+ * twice as much, 8 seconds. Until version 1.0 several of them shared the same 4 seconds. The longest one of each kind is remembered */
+enum { D_NOTHING, D_CORE, D_START, D_READ, D_WRITE, D_FAULTS, D_PLACES, D_LIST, D_BOOK, D_MEMO, D_PLAY, D_PICTURE, D_LOG, D_SOUND, D_PHONE, D_OTHER, D_KINDS };
+static int d_now; static uint32_t d_from; static uint16_t d_slow[D_KINDS];
+static void doing(int what)
+{
+	uint32_t t = COUNTER, took = t - d_from;
+	if (d_now && took < 32768u * 120) { took = took * 1000 / 32768; if (took > d_slow[d_now]) d_slow[d_now] = (uint16_t)(took > 65535 ? 65535 : took); }
+	d_now = what; d_from = t; if (what) AUTO->busy = (ui_ticks() + (what > D_CORE ? NEED_ALIVE : 0)) | 1;
+}
 
 /* Copies a part into the base layer of the original and sends it to the glass. x at even places, so that whole words can be copied */
 static void send(int x0, int y0, int x1, int y1)
@@ -155,7 +170,7 @@ static void draw_page(void)                     /* drawn over the picture of the
 {
 	char b[48], *p; int i, v[3], night = !os_light();      /* 0: the clock at night lies below. Then a black page, and the buttons are only edges */
 	rect(0, -TOP, W, GLASS_H, night ? 0 : RGB(0x1B1A3A));
-	text(120, 20, "Owl Watch", &F18, night ? RGB(0xC86E30) : RGB(0xFFFFFF), 1);
+	text(120, 20, "Owl Watch " OWL_VERSION, &F18, night ? RGB(0xC86E30) : RGB(0xFFFFFF), 1);
 	for (i = 0; i < 3; i++) if (night) { rrect(20, BUTTON[i].y, 200, BUTTON[i].h, 14, RGB(0x8A3A10)); rrect(22, BUTTON[i].y + 2, 196, BUTTON[i].h - 4, 12, 0); text(120, BUTTON[i].y + BUTTON[i].h / 2, BUTTON[i].name, &F18, RGB(0xC86E30), 1); }
 	else { rrect(20, BUTTON[i].y, 200, BUTTON[i].h, 14, RGB(BUTTON[i].bg)); text(120, BUTTON[i].y + BUTTON[i].h / 2, BUTTON[i].name, &F18, RGB(BUTTON[i].fg), 1); }
 	motion(v);                                  /* a line for the first tests: sensor, longest time in one of our functions, free memory of the original */
@@ -294,7 +309,9 @@ static void lights(void)
 static void sound_off(void) { ring(0); }
 static void sound(void) { }
 #endif
-static void begin_time(void), end_time(void);
+static void begin_time(void), end_time(void), l_before(void), l_opened(void), l_end(void), l_shut(uint32_t found);
+/* the functions of the telephone keep the old way: they are called from inside of the original and put the time of the guard back themselves */
+static void p_alive(void) { AUTO->busy = ui_ticks() | 1; }
 #if MIT_HOEREN
 #if MIT_KLANG
 static int memo_on(void);
@@ -344,16 +361,16 @@ static void pictures(void)
 	if (dark || page || finger || pic_off) return;
 	if (pic_later && (int32_t)(ms - pic_later) >= 0) { pic_later = 0; pic_look = 0; }
 	if (pic_look < OS_PICTURES) {                /* six folders, one in each tick */
-		if (sy_drive_ready(SY_DRIVE_CARD, 0) != 0) { pic_look = OS_PICTURES; pic_failed(1); }       /* no chip, or a PC has it */
+		doing(D_PICTURE); if (sy_drive_ready(SY_DRIVE_CARD, 0) != 0) { pic_look = OS_PICTURES; pic_failed(1); }       /* no chip, or a PC has it */
 		else {
 			const sy_char *w = pic_path(pic_look, 1); int there; static sy_char last[80]; int i;
 			for (i = 0; (last[i] = w[i]) != 0; i++) ;
-			there = sy_attributes(w); there = there > 0 && (there & 0x10);
+			doing(D_PICTURE); there = sy_attributes(w); there = there > 0 && (there & 0x10);
 			do { os_picture_there(pic_look++, there); w = pic_path(pic_look < OS_PICTURES ? pic_look : 0, 1); for (i = 0; w[i] && w[i] == last[i]; i++) ; } while (pic_look < OS_PICTURES && w[i] == last[i]);
 		}
 	} else if ((want = os_picture_want(&to)) < 0) pic_now = -1;
 	else {
-		if (want != pic_now || to != pic_to) { pic_now = want; pic_to = to; pic_at = 0; }
+		doing(D_PICTURE); if (want != pic_now || to != pic_to) { pic_now = want; pic_to = to; pic_at = 0; }
 		if (sy_drive_ready(SY_DRIVE_CARD, 0) != 0) pic_failed(1);
 		else if ((f = sy_open(pic_path(want, 0), SY_READ)) <= 0) bad = 1;
 		else {
@@ -361,7 +378,7 @@ static void pictures(void)
 			pic_size = size;
 			while (!bad && pic_at < pic_size) {
 				n = pic_size - pic_at; if (n > PIC_PIECE) n = PIC_PIECE;
-				got = 0; if (sy_read(f, to + pic_at, n, &got) != 0 || got != n) bad = 1;
+				doing(D_PICTURE); got = 0; if (sy_read(f, to + pic_at, n, &got) != 0 || got != n) bad = 1;
 				pic_at += n; if (COUNTER - from > PIC_TIME) break;
 			}
 			sy_close(f);
@@ -369,8 +386,10 @@ static void pictures(void)
 		}
 		if (bad) { os_picture(want, to, 0); pic_failed(++pic_bad >= 3); }       /* three in a row: it is the chip, not the file */
 	}
-	if (COUNTER - from > PIC_SLOW) { os_picture_there(-1, 0); pic_off = 1; }
+	doing(D_CORE); if (COUNTER - from > PIC_SLOW) { os_picture_there(-1, 0); pic_off = 1; }
 }
+
+#include "protokoll.h"
 
 /* ---------- start, going on, putting aside ---------- */
 extern uint32_t __data[], __data_end[], __bss[], __bss_end[]; extern const uint32_t __data_from[];
@@ -393,12 +412,12 @@ static int same_start(void)                     /* 1 if the watch was not switch
 static void begin(void)
 {
 	uint32_t *p, n = (uint32_t)os_save_size();
-	telefon_begins();
+	telefon_begins(); doing(D_START);
 	copy(__data, __data_from, (uint32_t)((uintptr_t)__data_end - (uintptr_t)__data));
 	for (p = __bss; p < __bss_end; p++) *p = 0;
 	copy(content, (const void *)AT_CONTENT, CONTENT_MAX);
 	os_content(content, CONTENT_MAX);           /* a damaged packet is refused, then the questions inside the program are used */
-	clock(); os_init(ui_ticks() ^ now);
+	doing(D_START); clock(); os_init(ui_ticks() ^ now);
 	n = (n + 3) & ~3u;
 	if (guard_fails(HEAD->sum) < 2 && keep.size == n && n <= SHELF && keep.sum == sum_of(keep.data, n)) { copy(os_save(), keep.data, n); os_loaded(); }       /* after two failed starts better without them */
 	else { p_state = P_ASK; p_ask(); }
@@ -407,11 +426,11 @@ static void begin(void)
 #if MIT_KLANG
 	os_sound_rate(S_RATE);
 #endif
-	os_picture_room(pic_two, PIC_ROOM); pic_now = -1;
+	os_picture_room(pic_two, PIC_ROOM); pic_now = -1; l_born = sy_ms();
 	fresh = 1;
 }
 
-static void save_all(void) { memo_off(); books_off(); p_write(); }      /* we are covered, closed or switched off */
+static void save_all(void) { memo_off(); books_off(); p_write(); l_end(); }      /* we are covered, closed or switched off */
 
 /* ---------- called again and again ---------- */
 static void leave(UiScreenArg *a);
@@ -450,8 +469,8 @@ static void fine_pen(int on)
 	if (on) { pen_was[0] = ST_PEN_PERIOD1; pen_was[1] = ST_PEN_PERIOD2; pen_was[2] = ST_PEN_MOVE; pen_was[3] = ST_PEN_STROKE; pen_was[4] = ST_PEN_FIRST; pen_was[5] = ST_PEN_LONG; st_pen_period(1, 1); st_pen_steps(1, 1, 1, pen_was[5]); }
 	else { st_pen_period(pen_was[0], pen_was[1]); st_pen_steps(pen_was[2], pen_was[3], pen_was[4], pen_was[5]); }
 }
-static void begin_time(void) { took_from = COUNTER; AUTO->busy = ui_ticks() | 1; }
-static void end_time(void) { uint32_t t = COUNTER - took_from; if (t > longest && t < 32768u * 60) longest = t; AUTO->busy = 0; }
+static void begin_time(void) { took_from = COUNTER; doing(D_CORE); }
+static void end_time(void) { uint32_t t = COUNTER - took_from; if (t < 32768u * 60) { if (t > longest) longest = t; if (t > l_long) l_long = t; } doing(D_NOTHING); AUTO->busy = 0; }
 
 static void again(int fast) { if (fast) ui_timer_exact(FAST, TICK, tick); ui_timer(SLOW, telefon_busy() ? 1000 : b_on ? TICK_HEAR : TICK_DARK, tick); }
 
@@ -479,7 +498,7 @@ static void tick(void *arg)
 		if (!dark && ms - used < (uint32_t)((os_shines() ? LIGHT_MAX : LIGHT_LONG) - 20) * 1000u && ms - t_light >= 5000 && os_long_light()) { t_light = ms; ui_light_on(UI_LIGHT_SHORT); }       /* each time the 15 + 5 seconds of the original begin again */
 		if (os_wants_shake() && !dark) { int v[3]; motion(v); if (v[0] | v[1] | v[2]) os_motion(v[0], v[1], v[2], ms); }
 	}
-	pictures(); saver();
+	pictures(); saver(); l_watch();
 	if (ms - t_shelf >= 60000 && !finger) { t_shelf = ms; if (dark) shelf(); else p_write(); if (ms - t_open >= 60000) { guard_set(HEAD->sum, 0); AUTO->on = 1; p_lasted(); } }      /* a minute without a fault: a good start, from now on it may open by itself */
 	remember(); end_time();
 	if (open) again(!dark || all || (uint32_t)(uintptr_t)arg != FAST);      /* all: the glass has just gone dark. The fast timer must wait then, or waking is only seen by the slow one */
@@ -501,7 +520,7 @@ static void pen(UiPoint p, int down)
 		}
 	} else if (down || finger == 1) {
 		int goes_on = down && finger == 1;      /* the finger moves: only the line goes to the glass, clock and sensors can wait for tick() */
-		finger = down; os_touch(p.x, p.y - TOP, down); if (goes_on) show(); else work(); light(os_level());
+		finger = down; os_touch(p.x, p.y - TOP, down); if (!down) l_opened(); if (goes_on) show(); else work(); light(os_level());
 	}
 	end_time();
 }
@@ -520,7 +539,7 @@ static void key_up(void)
 {
 	if (!open || !held) return;
 	begin_time(); held = 0; t_page = ms = sy_ms();
-	if (!page) { os_home(0); work(); if (os_off_now()) go_dark = ms | 1; }
+	if (!page) { os_home(0); l_opened(); work(); if (os_off_now()) go_dark = ms | 1; }
 	/* The original switches the light on for each key too, one tick behind us (0x103df206, seen in emu/alltag.py). So the light goes off a moment later, in tick() */
 	end_time();
 }

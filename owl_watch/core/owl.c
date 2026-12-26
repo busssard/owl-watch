@@ -14,6 +14,7 @@
  *   8. Steps are a plain number. No goals, no badges, no comparing.
  */
 #include "owl.h"
+#include "version.h"
 #include "teile.h"
 #include "inhalt_de.h"
 
@@ -173,6 +174,7 @@ static uint32_t call_at;
 static int thrown[NDICE], dice_sum, has_throw;                          /* 0 nothing thrown, 1 the dice fly, 3 they roll to their place, 2 they lie still */
 static int dpx[NDICE], dpy[NDICE], dvx[NDICE], dvy[NDICE], dang[NDICE], dspin[NDICE], dface[NDICE], dsize[NDICE], push_x, push_y, mlast[3], mhave, moved, dbox[NDICE + 1][4], nbox;
 static uint32_t kick_at, step_at, motion_at, hard_from, hard_at;
+static uint32_t restarts, restarts_since;                /* os_restarts(). Not in Save, the hardware layer keeps it */
 static int fview, pcol, pthick, pdraw, ptools, psure, home_bg, home_fg;
 #define PARTS 8
 static int part[PARTS][4], parts, sent[PARTS][4], sents, whole, cam_side;     /* the parts of the picture that have changed (x, y, x and y behind the end), and those handed out. whole: this page fills the glass by itself */
@@ -2163,6 +2165,9 @@ void os_voice_over(int good)                             /* from the hardware la
 	if (mview >= NMEMO || !sv.memo[mview].used) mview = 0;
 	dirty = 1;
 }
+int os_where(void) { return screen; }
+int os_thinks(void) { return MIT_BRETT && IN_GAME && think; }
+void os_restarts(uint32_t n, uint32_t since) { restarts = n; restarts_since = since; if (screen == SETUP) dirty = 1; }
 void os_careful(void)                                    /* after several faults in a row: what was going on is put away, the settings, drawings and notes stay */
 {
 	game_reset(&sv.games); code_reset(&sv.code); if (sv.face >= FACES) sv.face = 0;
