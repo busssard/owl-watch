@@ -1,0 +1,6 @@
+build/
+__pycache__/
+linux/hw/obj/
+kontakte.txt
+linux/bin/inhalt.bin
+*.pyc

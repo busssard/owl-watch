@@ -1,0 +1,190 @@
+# Alles, was die Uhr lehrt und zeigt. Diese Datei darf man frei ändern.
+#
+# So geht es:   1. Zeilen ändern oder dazuschreiben   2. python3 tools/inhalt.py   3. die Uhr neu laden (sudo ./linux/owl start)
+# Das Programm in Schritt 2 prüft alles (zu lang, falsche Zeichen, etwas vergessen) und nennt die Zeile.
+#
+# Die Zahl am Anfang ist die Klasse, ab der etwas vorkommt: 1 bis 6. Die Klasse stellt man auf der Uhr ein
+# (Eltern, Seite "Extras"). Wer Klasse 3 einstellt, bekommt alles mit 1, 2 und 3.
+
+stand = Winter 2026
+
+[fragen]
+# Klasse | Frage | richtige Antwort | falsch | falsch | Erklärung
+3 | Wer schrieb „Die Zauberflöte“? | Mozart | Beethoven | Bach | Mozart schrieb die Oper 1791 in Wien.
+3 | Wer schrieb das Klavierstück „Für Elise“? | Beethoven | Mozart | Haydn | Das war um 1810.
+2 | Wie viele Saiten hat eine Geige? | 4 | 6 | 3 | Sie heißen G, D, A und E.
+3 | Wie viele Tasten hat ein Klavier meistens? | 88 | 66 | 100 | 52 weiße und 36 schwarze.
+4 | Clara Schumann war berühmt als ... | Pianistin | Malerin | Pilotin | Sie gab schon als Kind Konzerte und schrieb eigene Musik.
+1 | Welches Instrument wird geblasen? | Flöte | Harfe | Trommel | In der Flöte schwingt die Luft.
+2 | Was macht eine Dirigentin? | Orchester leiten | Geigen bauen | Karten verkaufen | Mit den Händen zeigt sie Tempo und Lautstärke.
+3 | Wer malte die „Mona Lisa“? | Leonardo da Vinci | Pablo Picasso | Claude Monet | Sie hängt im Louvre in Paris.
+3 | Wer malte die „Sternennacht“? | Vincent van Gogh | Albrecht Dürer | Leonardo da Vinci | Er malte sie 1889 in Südfrankreich.
+1 | Gelb und Blau gemischt ergibt ... | Grün | Orange | Lila | Probier es im Malkasten aus.
+1 | Rot und Gelb gemischt ergibt ... | Orange | Grün | Lila | Mit mehr Gelb wird es heller.
+4 | Was malte Maria Sibylla Merian vor allem? | Schmetterlinge | Schiffe | Könige | Sie zeigte, wie aus Raupen Falter werden.
+2 | In welcher Stadt steht der Eiffelturm? | Paris | London | Rom | Er wurde 1889 fertig.
+2 | Wer schrieb „Pippi Langstrumpf“? | Astrid Lindgren | Erich Kästner | Michael Ende | Die Schwedin erfand Pippi für ihre Tochter.
+2 | Wer sammelte Märchen wie „Rotkäppchen“? | Brüder Grimm | Goethe | Mozart | Ihr Märchenbuch erschien ab 1812.
+3 | Wer schrieb „Das doppelte Lottchen“? | Erich Kästner | Johanna Spyri | Michael Ende | Zwei Mädchen merken, dass sie Zwillinge sind.
+3 | Wer schrieb „Momo“? | Michael Ende | Erich Kästner | Astrid Lindgren | Momo kann besonders gut zuhören.
+2 | Wer schrieb „Heidi“? | Johanna Spyri | Astrid Lindgren | Clara Schumann | Die Schweizerin schrieb es um 1880.
+4 | Wer schrieb den „Faust“? | Goethe | Kästner | Beethoven | Johann Wolfgang von Goethe lebte lange in Weimar.
+4 | Wie viele Nobelpreise bekam Marie Curie? | 2 | 1 | 5 | Einen für Physik und einen für Chemie.
+4 | Was schrieb Ada Lovelace schon 1843? | Ein Programm | Ein Kochbuch | Eine Oper | Es gilt als eines der ersten Computerprogramme.
+3 | Welche Tiere erforschte Jane Goodall? | Schimpansen | Pinguine | Wale | Dafür lebte sie im Wald von Tansania.
+4 | Worüber flog Amelia Earhart 1932 allein? | Den Atlantik | Die Nordsee | Den Bodensee | Sie war die erste Frau, die das allein schaffte.
+4 | Womit kannte sich Hildegard von Bingen aus? | Heilpflanzen | Autos | Raketen | Sie lebte vor 900 Jahren und schrieb auch Musik.
+4 | Seit wann dürfen Frauen in Deutschland wählen? | 1918 | 1818 | 1990 | Dafür haben viele Frauen lange gekämpft.
+1 | Was wird aus einer Raupe? | Ein Falter | Ein Vogel | Eine Spinne | In der Puppe verwandelt sie sich.
+1 | Wie viele Beine hat eine Spinne? | 8 | 6 | 10 | Insekten haben 6 Beine, Spinnen 8.
+2 | Welcher Planet ist der größte? | Jupiter | Erde | Mars | Die Erde würde über 1000 Mal hineinpassen.
+2 | Wie lange braucht die Erde einmal um die Sonne? | Ein Jahr | Einen Tag | Einen Monat | In dieser Zeit erleben wir alle vier Jahreszeiten.
+1 | Was holen Bienen für den Honig aus Blüten? | Nektar | Blätter | Wurzeln | Nebenbei bestäuben sie die Blüten.
+3 | Welcher Vogel kann rückwärts fliegen? | Kolibri | Adler | Pinguin | Er schlägt etwa 50 Mal pro Sekunde mit den Flügeln.
+1 | Jemand sagt Nein. Was tust du? | Ich höre auf | Ich mache weiter | Ich lache | Ein Nein gilt. Deins auch.
+1 | Du hast etwas kaputt gemacht. Und jetzt? | Ehrlich sagen | Verstecken | Andere beschuldigen | Das braucht Mut, und man vertraut dir.
+1 | Jemand spricht gerade. Was ist höflich? | Zuhören | Dazwischenreden | Weggehen | Danach bist du dran.
+1 | Wo liegt die Gabel neben dem Teller? | Links | Rechts | Oben auf | Das Messer liegt rechts.
+2 | Was machst du vor einem Konzert mit dem Handy? | Ausschalten | Lauter stellen | Filmen üben | So können alle in Ruhe zuhören.
+1 | Ein neues Kind steht allein da. Was hilft? | Hallo sagen | Tuscheln | Wegschauen | Ein Hallo kann der Anfang einer Freundschaft sein.
+2 | In welchem Land stehen die Pyramiden von Gizeh? | Ägypten | Italien | Japan | Sie sind rund 4500 Jahre alt.
+3 | In welchem Jahr fiel die Berliner Mauer? | 1989 | 1945 | 2001 | Am 9. November 1989.
+3 | Was machte Gutenberg um 1450 in Mainz berühmt? | Der Buchdruck | Das Telefon | Das Fahrrad | Danach konnten viel mehr Menschen Bücher lesen.
+
+[woerter]
+# Klasse | Artikel und Wort (höchstens 8 Buchstaben, ohne Umlaute) | Englisch | Französisch | Bild oder -
+# Bilder: sonne mond stern haus baum fisch boot apfel blume buch geige
+1 | die Sonne | sun | soleil | sonne
+1 | der Mond | moon | lune | mond
+1 | der Stern | star | étoile | stern
+1 | das Haus | house | maison | haus
+1 | der Baum | tree | arbre | baum
+1 | der Fisch | fish | poisson | fisch
+1 | das Boot | boat | bateau | boot
+1 | der Apfel | apple | pomme | apfel
+1 | die Blume | flower | fleur | blume
+1 | das Buch | book | livre | buch
+1 | die Geige | violin | violon | geige
+3 | der Freund | friend | ami | -
+3 | die Schule | school | école | -
+3 | das Wasser | water | eau | -
+4 | der Winter | winter | hiver | -
+4 | die Reise | journey | voyage | -
+4 | das Fenster | window | fenêtre | -
+
+[laender]
+# Klasse | Land | Hauptstadt | Flagge (quer, hoch, zwei, kreis, kreuz, nordisch) | Farbe | Farbe | Farbe
+1 | Deutschland | Berlin | quer | 000000 | DD0000 | FFCC00
+1 | Frankreich | Paris | hoch | 0055A4 | FFFFFF | EF4135
+2 | Italien | Rom | hoch | 009246 | FFFFFF | CE2B37
+1 | Österreich | Wien | quer | ED2939 | FFFFFF | ED2939
+1 | Schweiz | Bern | kreuz | FF0000 | FFFFFF | 000000
+2 | Belgien | Brüssel | hoch | 000000 | FAE042 | ED2939
+2 | Niederlande | Amsterdam | quer | AE1C28 | FFFFFF | 21468B
+2 | Polen | Warschau | zwei | FFFFFF | DC143C | 000000
+3 | Irland | Dublin | hoch | 169B62 | FFFFFF | FF883E
+3 | Japan | Tokio | kreis | FFFFFF | BC002D | 000000
+2 | Schweden | Stockholm | nordisch | 006AA7 | FECC00 | 000000
+2 | Dänemark | Kopenhagen | nordisch | C60C30 | FFFFFF | 000000
+3 | Finnland | Helsinki | nordisch | FFFFFF | 003580 | 000000
+
+[tagesplan]
+# Uhrzeit | für welche Tage | Text
+# Tage: schule, wochenende, ferien, feiertag, frei (alle drei ohne Schule), immer. Dazu oder stattdessen Wochentage: mo di mi do fr sa so
+# Beispiele:   16:00 | schule mo mi | Chor      (nur wenn Schule ist)          10:00 | so | Familienzeit      (jeden Sonntag)
+6:45 | schule | Aufstehen
+7:00 | schule | Frühstück
+7:40 | schule | Schulweg
+8:00 | schule | Schule
+8:00 | frei | Aufstehen
+8:30 | frei | Frühstück
+10:00 | wochenende sa | Zusammen einkaufen
+10:00 | wochenende so | Familienzeit
+10:00 | ferien | Freunde treffen
+10:00 | feiertag | Zusammen feiern
+13:00 | immer | Mittagessen
+14:00 | schule | Hausaufgaben
+14:30 | feiertag | Spaziergang
+15:00 | schule | Draußen spielen
+15:00 | wochenende ferien | Draußen spielen
+16:30 | feiertag | Spiele spielen
+17:00 | schule wochenende | Freie Zeit
+17:00 | ferien | Basteln oder Malen
+18:00 | immer | Abendessen
+19:00 | immer | Vorlesen
+20:00 | immer | Schlafen
+
+[routinen]
+# Kleine Erinnerungen in "Mein Tag". Nichts wird abgehakt oder gezählt. Eltern ändern auf der Uhr, wie oft und wann (Eltern, Seite "Routinen").
+# Text | wie oft | Uhrzeit, auch mehrere | Bild oder -
+# Wie oft: jeden Tag, jeden 2. Tag, jeden 3. Tag, aus, oder Wochentage wie so oder mo do
+# Bilder: zahnbürste dusche haare schere besen tier blumen musik buch sport schwimmen spielen stift stern besuch ausflug arzt zahnarzt test ferien geburtstag
+Zähne putzen | jeden Tag | 7:20 19:30 | zahnbürste
+Duschen | jeden 2. Tag | 18:30 | dusche
+Haare waschen | so | 18:40 | haare
+Nägel schneiden | sa | 17:30 | schere
+Zimmer aufräumen | sa | 11:00 | besen
+Üben | mo mi fr | 16:30 | musik
+Lesen | aus | 18:45 | buch
+Tier füttern | aus | 17:15 | tier
+Blumen gießen | aus | 16:00 | blumen
+
+[feste]
+# Tag.Monat. | Name | frei, wenn an diesem Tag keine Schule ist
+# Karfreitag, Ostern, Himmelfahrt und Pfingsten rechnet die Uhr selbst aus, sie sind frei. Die freien Tage hier gelten in Brandenburg.
+1.1. | Neujahr | frei
+8.3. | Frauentag
+23.4. | Welttag des Buches
+1.5. | Tag der Arbeit | frei
+1.6. | Kindertag
+21.6. | Fest der Musik
+3.10. | Tag der Einheit | frei
+31.10. | Reformationstag | frei
+11.11. | Sankt Martin
+6.12. | Nikolaus
+24.12. | Heiligabend
+25.12. | Weihnachten | frei
+26.12. | Weihnachten | frei
+31.12. | Silvester
+
+[ferien]
+# Erster freier Tag | letzter freier Tag | Name      Hier: Brandenburg, amtliche Termine bis Ende 2028
+# Quelle: Ministerium für Bildung, Jugend und Sport, Anlage 1 zur VV Schulbetrieb, Ausgabe 2025
+23.12.2026 | 2.1.2027 | Weihnachtsferien
+1.2.2027 | 6.2.2027 | Winterferien
+22.3.2027 | 3.4.2027 | Osterferien
+# kann an eurer Schule anders sein:
+7.5.2027 | 7.5.2027 | Freier Tag
+18.5.2027 | 18.5.2027 | Pfingstferien
+1.7.2027 | 14.8.2027 | Sommerferien
+11.10.2027 | 23.10.2027 | Herbstferien
+23.12.2027 | 31.12.2027 | Weihnachtsferien
+31.1.2028 | 5.2.2028 | Winterferien
+10.4.2028 | 22.4.2028 | Osterferien
+# kann an eurer Schule anders sein:
+26.5.2028 | 26.5.2028 | Freier Tag
+29.6.2028 | 12.8.2028 | Sommerferien
+2.10.2028 | 14.10.2028 | Herbstferien
+# kann an eurer Schule anders sein:
+30.10.2028 | 30.10.2028 | Freier Tag
+22.12.2028 | 2.1.2029 | Weihnachtsferien
+
+[termine]
+# Einträge für den Kalender, mit freiem Text. Eigene Einträge macht man auch direkt auf der Uhr: Kalender, auf den Tag tippen, Neu.
+# Tag oder Wochentag | Uhrzeit oder ganzer Tag | Text
+# Ein Tag ohne Jahr kommt jedes Jahr wieder, ein Wochentag jede Woche. Das Bild sucht das Programm nach den Wörtern im Text aus.
+# Diese Datei kann öffentlich sein. Mit Namen gehören Termine besser in kontakte.txt, dort geht der Teil [termine] genauso.
+# Auch Familie und Freunde (Regeln: immer, zeit, freund) stehen nur dort, siehe kontakte.beispiel.txt.
+# 24.5. | ganzer Tag | Geburtstag Oma
+# 9.3.2027 | 9:05 | Zahnarzt
+# mi | 16:00 | Chor
+
+[pausen]
+# Vorschläge nach einer Runde
+Lies ein Kapitel.
+Male ein Bild.
+Sing ein Lied.
+Geh nach draußen.
+Hilf in der Küche.
+Schreib einen Brief.
+Ruf jemanden an.

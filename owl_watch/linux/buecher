@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""Puts the audiobooks and the music on the storage chip of the watch. It can only add files, nothing that is in the watch is changed or deleted.
+
+  sudo ./buecher pruefen              only looks: is there room, is the file system in order, which books are in the watch. Writes nothing
+  sudo ./buecher schreiben [FOLDER] [--nur NAME]   only the books whose title has this word in it, several with commas
+  sudo ./buecher schreiben [FOLDER]   adds the books of FOLDER (made by tools/hoerbuch.py, otherwise the folder hoerbuch beside the project). Asks first
+
+What is there already stays there, and is not sent again. So the same command can be started after each new book.
+
+How it is kept safe (the rules are in the watch program linux/hw/sdwrite.h, which refuses everything else, and once more in tools/fat16.py):
+  * only clusters that are free get data, only in the folder OWL files and folders are added, and no other entry is touched
+  * no writing at all when the file system is not in order. Then a PC has to repair it first
+  * before the first write the tables, the root folder and all other folders are saved on this PC, in backup/speicher_vorher
+  * every block is read back in the watch and compared, and at the end each file once more
+  * the new files become visible with the very last block. Whatever breaks off before that, the watch is as it was. The same command then goes on where it stopped
+
+Options: --port /dev/ttyUSB0, --wait 600, --plan b (other start sequence), --langsam (each block alone), --ja (does not ask), --ordner FOLDER (for the saved copies)"""
+import glob, json, os, re, struct, sys, time, zlib
+sys.dont_write_bytecode = True
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+_l = SourceFileLoader('bilder', os.path.join(HERE, 'bilder'))
+bilder = module_from_spec(spec_from_loader('bilder', _l)); _l.exec_module(bilder)
+sys.path.insert(0, os.path.join(HERE, '../tools'))
+import fat16
+Fail, Gone, Other, owl, own, folder, size, PIECE = bilder.Fail, bilder.Gone, bilder.Other, bilder.owl, bilder.own, bilder.folder, bilder.size, bilder.PIECE
+PLACE = ('OWL', 'HOEREN')
+LARGE = 1024                                                                 # blocks in one writing, WMOST in sdwrite.h
+WHY = {32: 'the data arrived damaged', 33: 'the watch has not looked at the file system yet', 34: 'the file system is of an unknown kind', 35: 'the two tables are different', 36: 'the file system was not closed properly',
+       37: 'this place is not allowed', 38: 'this place is in use', 39: 'the chip has changed in the meantime', 40: 'this entry is not allowed', 41: 'what was written reads back differently', 42: 'wrong order', 43: 'data got lost on the way'}
+
+
+def why(e): return WHY.get(e) or (owl.SD_ERRORS[e] if e < len(owl.SD_ERRORS) else f'error {e}')
+
+
+class Smaller(Exception):
+    """a large piece did not arrive whole twice: on this line only small ones have a chance"""
+
+
+class Writer(bilder.Watch):
+    PROGRAM, VERSION, OLDER = 'sdwrite.bin', 0x103, 0x102      # the older one may go on if it is still running in the watch: it only knows small pieces
+
+    def __init__(self, opt, log):
+        super().__init__(opt, log); self.many, self.ours, self.known, self.old_way, self.times, self.small = not opt['langsam'], None, None, 0, [0, 0, 0], False
+
+    def send(self, cmd, a, b, data, n=5):
+        """a question with data behind it. The answer is n numbers, the first one the result"""
+        for tries in range(5):
+            self.p.write(self.frame(cmd, a, b) + data + struct.pack('>I', zlib.crc32(data))); r = self.take(8 + 4 * n, 60)
+            if len(r) == 8 + 4 * n and r[:4] == b'OWLR' and zlib.crc32(r[:-4]) == struct.unpack('>I', r[-4:])[0]:
+                w = struct.unpack(f'>{n}I', r[4:-4])
+                if w[0] not in (32, 43): return w
+                self.log(f'{cmd} {a}: {why(w[0])}, once more'); self.calm()
+                if tries and len(data) > 512 * PIECE: raise Smaller
+                if tries and not self.old_way: self.old_way = 1; self.log('two failures one after the other: now the first way to receive'); self.ask('D', self.speed, 1, 1)
+            else:
+                self.log(f'no good answer to {cmd} {a}: {len(r)} bytes {r[:16].hex()}'); time.sleep(2.2); self.calm()       # the watch gives up waiting for data after two seconds
+                if not self.ping() and not self.ping(): raise Gone('the watch does not answer any more')
+        raise Gone('the data does not arrive whole')
+
+    def ready(self):
+        """the watch looks at the file system by itself. Afterwards it allows writing"""
+        if self.ours: bits = bytearray(8192); [bits.__setitem__(c >> 3, bits[c >> 3] | 1 << (c & 7)) for c in self.ours]; r = self.send('G', 1, 0, bytes(bits), 9)
+        else: r = self.ask('G', 0, 0, 9, 60)
+        self.log('file system in the watch ' + ' '.join(f'{x:x}' for x in r)); return r
+
+    def start(self):
+        super().start()
+        if self.known:                                                       # a new contact in the middle of the work
+            r = self.ready()
+            if r[0] or r[1:8] != self.known[1:8]: raise Fail(f'After the new contact the watch does not allow writing: {why(r[0])}. Nothing is broken, start the same command again.')
+
+    def write(self, lba, data):
+        n = len(data) // 512
+        if n > PIECE and not self.small:
+            try: return self.one(lba, data)
+            except Smaller: self.small = True; self.log('from now on small pieces')
+        for o in range(0, n, PIECE): r = self.one(lba + o, data[o * 512:(o + PIECE) * 512])
+        return r
+
+    def one(self, lba, data):
+        n = len(data) // 512
+        for tries in range(4):
+            e, _, _, came, took = self.send('W', lba, n | self.many << 16, data)
+            if not e:
+                self.times = [self.times[0] + 1, self.times[1] + came, self.times[2] + took]
+                if self.times[0] == 4: self.log(f'4 pieces, the last of {n // 2} KB: each {self.times[1] / 4 / 32.768:.0f} ms to receive, {self.times[2] / 4 / 32.768:.0f} ms to write and compare'); self.times = [0, 0, 0]
+                return came, took
+            self.log(f'writing {n} blocks at {lba}{" at once" if self.many else ""}: {why(e)}')
+            if e in (33, 34, 35, 36, 37, 38, 39, 40, 42): raise Fail(f'The watch refuses to write there: {why(e)}. Nothing is broken. Please keep log.txt.')
+            if self.many: self.many = False
+            elif self.speed < 16: self.speed *= 2; self.ask('D', self.speed, self.old_way, 1)
+        raise Fail(f'Block {lba} cannot be written: {why(e)}. The old files are untouched and nothing new is visible.')
+
+    def sure(self, cmd, a, b, data):
+        for tries in range(4):
+            e = self.send(cmd, a, b, data)[0]
+            if not e: return
+            self.log(f'{cmd} {a} {b}: {why(e)}')
+            if e >= 33 and e != 41: break
+        raise Fail(f'The watch refuses the last step: {why(e)}. The old files are untouched. Start the same command again to go on.')
+
+
+# ---------- reading, with everything kept
+class Look:
+    """gives blocks of the watch and remembers them. A saved copy answers first, if there is one"""
+    def __init__(self, watch, saved=None): self.w, self.have, self.saved = watch, {}, saved or {}
+    def __call__(self, q, n=1):
+        miss = [i for i in range(q, q + n) if i not in self.have]
+        for i in list(miss):
+            if i in self.saved: self.have[i] = self.saved[i]; miss.remove(i)
+        for tries in range(6):
+            if not miss: break
+            for a, k in bilder.join([(i, 1) for i in miss]):
+                for o in range(0, k, 2048):
+                    for lba, d, bad in self.w.read(a + o, min(2048, k - o)):
+                        for i in range(len(d) // 512):
+                            if lba + i not in bad: self.have[lba + i] = d[i * 512:i * 512 + 512]
+            miss = [i for i in miss if i not in self.have]
+        if miss: raise Fail(f'{len(miss)} blocks of the tables or folders cannot be read, for example {miss[0]}. Nothing was written.')
+        return b''.join(self.have[i] for i in range(q, q + n))
+
+
+def same(watch, vol, path, data):
+    """is this file in the watch the same? The watch makes the sums, nothing is sent"""
+    length, parts, _ = vol.files[path]
+    if length != len(data): return False
+    at = 0
+    for a, n in bilder.join([(vol.lba(c), vol.spc) for c in parts]) if parts == sorted(parts) else [(vol.lba(c), vol.spc) for c in parts]:
+        for o in range(0, n, PIECE):
+            k = min(PIECE, n - o, (length - at) // 512)
+            if k > 0:
+                e, s, _ = watch.ask('T', a + o, k | watch.quick << 16, 3, 90)
+                if e or s != zlib.crc32(data[at:at + 512 * k]): return False
+                at += 512 * k
+            if 0 < length - at < 512 and k < min(PIECE, n - o):
+                r = list(watch.read(a + o + max(k, 0), 1))
+                if not r or r[0][2] or r[0][1][:length - at] != data[at:]: return False
+                at = length
+    return at == length
+
+
+# ---------- the books on the PC
+def books(path, only=None, also=()):
+    """the list and its files: {place: bytes}, titles. only: words, one of them must be in the title. also: folders that are in the watch already and must stay in the list"""
+    try: d = open(os.path.join(path, 'LISTE.BIN'), 'rb').read()
+    except OSError: raise Fail(f'There is no LISTE.BIN in {path}. Make the books first with  python3 tools/hoerbuch.py FOLDER_WITH_BOOKS')
+    if only:
+        import hoerbuch
+        one = [(f, json.load(open(os.path.join(path, f, 'BUCH.TXT'), encoding='utf8'))) for f in sorted(os.listdir(path)) if os.path.exists(os.path.join(path, f, 'BUCH.TXT'))]
+        chosen = [x for x in one if any(o.strip().casefold() in (x[1]['name'] + ' ' + x[0]).casefold() for o in only.split(',') if o.strip())]
+        if not chosen: raise Fail(f'No book has "{only}" in its title. There are: ' + ', '.join(x[1]['name'] for x in one))
+        d = hoerbuch.liste(chosen + [x for x in one if x[0] in also and x not in chosen])
+    w = struct.unpack(f'<{len(d) // 4}I', d) if len(d) % 4 == 0 and len(d) >= 40 else (0,)
+    if w[0] != 0x484C574F or w[1] != len(d) or w[2] != zlib.adler32(d[12:]): raise Fail('LISTE.BIN is damaged. Start  python3 tools/hoerbuch.py  once more without a folder.')
+    text = lambda a: d[a:d.index(b'\0', a)].decode(); out, names = {}, []
+    for i in range(w[4]):
+        t, f, _, _, _, _, n, _ = w[(w[5] + 32 * i) // 4:][:8]; f = text(f); names.append((text(t), f))
+        for k in range(n):
+            p = os.path.join(path, f, f'{k + 1:03}.MP3')
+            try: out[PLACE + (f, f'{k + 1:03}.MP3')] = open(p, 'rb').read()
+            except OSError: raise Fail(f'{p} is missing. Make this book again with tools/hoerbuch.py.')
+    return d, out, names
+
+
+def next_list(vol, d, watch):
+    """name for the list, or None if the newest one in the watch is this one. An old list cannot be changed, so a new one gets a number: our program takes the newest"""
+    old = sorted((vol.files[p][2][::-1], p) for p in vol.files if p[:-1] == PLACE and re.fullmatch(r'LISTE\d{0,3}\.BIN', p[-1]))
+    if old and same(watch, vol, old[-1][1], d): return None, 0
+    names = {p[-1] for p in vol.files if p[:-1] == PLACE}; t = 0
+    if old: (day, hour), _ = old[-1]; t = time.mktime((1980 + (day >> 9), day >> 5 & 15, day & 31, hour >> 11, hour >> 5 & 63, (hour & 31) * 2 + 4, 0, 0, -1))
+    return next(n for n in ['LISTE.BIN'] + [f'LISTE{i:03}.BIN' for i in range(1, 1000)] if n not in names), t
+
+
+# ---------- what was before, and the note of the work
+class Note:
+    def __init__(self, base, chip): self.dir, self.chip = os.path.join(base, chip), chip
+    def open(self):
+        """a writing that was not finished"""
+        for d in sorted(glob.glob(self.dir + '/2*'), reverse=True):
+            try: n = json.load(open(d + '/arbeit.json'))
+            except (OSError, ValueError): continue
+            return (d, n) if n['stand'] != 'fertig' else (None, None)
+        return None, None
+    def begin(self, look, plan, when, sums):
+        self.at = os.path.join(self.dir, time.strftime('%Y-%m-%d_%H-%M-%S')); folder(self.at); first = sorted(look.have)
+        with open(self.at + '/vorher.bin', 'wb') as f:
+            for q in first: f.write(struct.pack('<I', q) + look.have[q])
+            f.flush(); os.fsync(f.fileno())
+        own(self.at + '/vorher.bin'); self.n = {'stand': 'daten', 'zeit': when, 'dateien': sums, 'teile': {str(c): v for c, v in plan.fat.items()}, 'pruefsumme': zlib.crc32(b''.join(look.have[q] for q in first))}; self.save()
+    def go_on(self, at, n): self.at, self.n = at, n
+    def saved(self):
+        d = open(self.at + '/vorher.bin', 'rb').read(); out = {struct.unpack_from('<I', d, i)[0]: d[i + 4:i + 516] for i in range(0, len(d), 516)}
+        if zlib.crc32(b''.join(out[q] for q in sorted(out))) != self.n['pruefsumme']: raise Fail(f'The saved copy in {self.at} is damaged.')
+        return out
+    def save(self, stand=None):
+        self.n['stand'] = stand or self.n['stand']; t = self.at + '/arbeit.json'
+        with open(t + '.neu', 'w') as f: json.dump(self.n, f); f.flush(); os.fsync(f.fileno())
+        own(t + '.neu'); os.replace(t + '.neu', t); fd = os.open(self.at, os.O_RDONLY); os.fsync(fd); os.close(fd)
+
+
+def again(watch, work):
+    """does the work, with a new contact as often as needed"""
+    lost = 0
+    while True:
+        try: return work()
+        except (Gone, OSError, owl.termios.error) as e:
+            lost += 1; watch.log(f'contact lost: {e}')
+            if lost > 8: raise Fail('The contact breaks off again and again. Nothing is broken. Try another cable or USB port, then start the same command again.')
+            print(f'\nThe contact broke off ({e}). It goes on after a new one. Leave the cable in: switch the watch on, then off again.', flush=True)
+            while True:
+                try: watch.start(); break
+                except (Gone, OSError, owl.termios.error) as e: watch.log(f'start: {e}'); time.sleep(0.5)
+
+
+def main():
+    a, opt, words = sys.argv[1:], {'port': None, 'wait': 600.0, 'plan': 'a', 'ordner': None, 'nur': None, 'langsam': False, 'ja': False}, []
+    while a:
+        w = a.pop(0)
+        if w in ('--langsam', '--ja'): opt[w[2:]] = True
+        elif w.startswith('--') and w[2:] in opt and a: opt[w[2:]] = float(a.pop(0)) if w == '--wait' else a.pop(0)
+        else: words.append(w)
+    if not words or words[0] not in ('pruefen', 'schreiben') or any(w.startswith('-') for w in words) or len(words) > 2: print(__doc__); return 1
+    source = os.path.abspath(words[1] if len(words) > 1 else os.path.join(HERE, '../../hoerbuch')); base = os.path.abspath(opt['ordner'] or os.path.join(HERE, '../../backup/speicher_vorher'))
+    if words[0] == 'schreiben': the_list, files, names = books(source, opt['nur']); print(f'{len(names)} books and albums, {size(sum(map(len, files.values())))}, from {source}')
+    if not opt['port'] and os.geteuid(): raise Fail('Please start with sudo.')
+    folder(base); logfile = open(base + '/log.txt', 'a'); own(base + '/log.txt')
+    def log(s): logfile.write(time.strftime('%Y-%m-%d %H:%M:%S ') + s + '\n'); logfile.flush()
+    log('--- ' + ' '.join(sys.argv[1:])); watch = Writer(opt, log); done = False
+    try:
+        again(watch, lambda: watch.start() if not watch.p else None); note = Note(base, watch.name); old, n = note.open()
+        if old and n['stand'] == 'daten' and words[0] == 'pruefen': old = None      # only data in free places: as if it had never been
+        saved, ours = {}, {}
+        if old:
+            note.go_on(old, n); ours = {int(c): v for c, v in n['teile'].items()}; watch.ours = ours
+            if words[0] == 'pruefen': print(f'A writing from {os.path.basename(old)} was not finished. Start  sudo ./buecher schreiben  to go on. All old files are in order.'); done = True; return 0
+            sums = {'/'.join(p): [len(d), zlib.crc32(d)] for p, d in files.items()}; sums[next(k for k in n['dateien'] if 'LISTE' in k)] = [len(the_list), zlib.crc32(the_list)]
+            if any(sums.get(k) != v for k, v in n['dateien'].items()):
+                if n['stand'] != 'daten': raise Fail('The last writing was not finished, and the books on this PC have changed since. Please start with the same books once more, the new ones afterwards.')
+                old, ours, watch.ours = None, {}, None
+            elif n['stand'] == 'daten': ours, watch.ours = {}, None      # the tables are untouched until now. The watch may have run in between and may have saved something of its own, so they are read anew
+            else: saved = note.saved()
+        look = Look(watch, saved)
+        def read_all():
+            r = watch.ready()
+            if r[0]: raise Fail(f'The watch does not allow writing: {why(r[0])}. Nothing was written. ' + ('Connect the storage chip as a disk and repair it with fsck.fat, or ask for help.' if r[0] in (35, 36) else ''))
+            watch.known = r; print('Reading tables and folders ...', flush=True); return fat16.Volume(look, watch.blocks, ours)
+        try: vol = again(watch, read_all)
+        except fat16.Unclean as e: raise Fail(f'The file system in the watch is not in order: {e} Nothing was written.')
+        here = {p[2] for p in vol.files if p[:2] == PLACE and len(p) == 4}; room = len(vol.free) * vol.spc * 512
+        print(f'File system in order: {len(vol.files)} files, {size(room)} free, {len(here)} books or albums are in the watch.' + (f' {vol.lost} parts are marked as used without a file, that does no harm.' if vol.lost else ''))
+        if (vol.at, vol.spc, vol.count, vol.spf, vol.fat1, vol.dir0, vol.data) != watch.known[1:8]: raise Fail('The watch and this PC see the file system differently. Nothing was written. Please keep log.txt.')
+        if words[0] == 'pruefen': done = True; return 0
+        if opt['nur'] and here: the_list, files, names = books(source, opt['nur'], here)
+
+        if old: new = {tuple(k.split('/')): the_list if 'LISTE' in k else files[tuple(k.split('/'))] for k in n['dateien']}; when = n['zeit']; print(f'Going on with the writing from {os.path.basename(old)}.')
+        else:
+            new = {}
+            for title, f in names:
+                mine = {p: d for p, d in files.items() if p[2] == f}
+                if f not in here: new.update(mine); continue
+                print(f'  {title}: is in the watch, comparing ...', flush=True)
+                if any(p not in vol.files for p in mine) or not all(again(watch, lambda p=p, d=d: same(watch, vol, p, d)) for p, d in mine.items()):
+                    raise Fail(f'"{title}" is in the watch in another version (folder {f}). This tool only adds, so please take the version that is there, or leave this book out. Nothing was written.')
+            name, least = next_list(vol, the_list, watch); when = max(time.time(), least)
+            if name: new[PLACE + (name,)] = the_list
+            if not new: print('Everything is in the watch already.'); done = True; return 0
+        try: plan = fat16.Plan(vol, new, when)
+        except ValueError as e: raise Fail(f'{e} Nothing was written.')
+        if old and n['stand'] == 'daten' and {str(c): v for c, v in plan.fat.items()} != n['teile']: old = None; print('The watch has saved something of its own in the meantime. So the writing begins anew, in other free places.')
+        if old and {str(c): v for c, v in plan.fat.items()} != n['teile']: raise Fail('The unfinished writing cannot be repeated. The old files are untouched. Please keep log.txt and ask for help.')
+        total = plan.bytes(); print(f'New: {", ".join(sorted({p[2] for p in new if len(p) == 4})) or "only the list"}. {size(total)}. Then {size(room - total)} stay free.')
+        if not opt['ja'] and not old and input('Write this now? Leave the cable in until the end. (ja/nein) ').strip().lower() not in ('ja', 'j', 'y', 'yes'): print('Nothing was written.'); done = True; return 0
+        if not old: note.begin(look, plan, when, {'/'.join(p): [len(d), zlib.crc32(d)] for p, d in new.items()}); print(f'Tables and folders as they are now: {note.at}')
+
+        t0 = time.time(); steps = join_data(plan); state = {'at': 0, 'sent': 0, 'time': 0.0}      # what is on the chip already is recognised by its sums, whatever happened in between
+        def there(lba, d):
+            for o in range(0, len(d) // 512, PIECE):
+                k = min(PIECE, len(d) // 512 - o); e, s, _ = watch.ask('T', lba + o, k | watch.quick << 16, 3, 90)
+                if e or s != zlib.crc32(d[o * 512:(o + k) * 512]): return False
+            return True
+        def data():
+            tell = noted = 0
+            while state['at'] < len(steps):
+                lba, d = steps[state['at']](); now = time.time()
+                if not there(lba, d): watch.write(lba, d); state['sent'] += len(d); state['time'] += time.time() - now
+                state['at'] += 1; now = time.time()
+                if now - tell > .5 or state['at'] == len(steps):
+                    tell = now; did = state['at'] / len(steps); rate = state['sent'] / max(state['time'], .01); s = int((1 - did) * total / max(rate, 1)) if state['sent'] else 0
+                    if now - noted > 3: noted = now; note.n['weit'] = state['at']; note.save()
+                    print(f'\r  {did * 100:3.0f} %, {rate / 1000:.0f} KB a second, still {s // 60}:{s % 60:02d} min   ', end='', flush=True)
+        if note.n['stand'] in ('daten',): again(watch, data); print(); note.save('tabellen'); watch.ours = set(plan.fat)
+        def last():
+            for q, _, new_ in plan.tables(): k, i = divmod(q - vol.fat1, vol.spf); watch.sure('E', i, k, new_)
+            note.save('ordner')
+            for q, before, after in plan.hooks: watch.sure('V', q, 0, before + after)
+        again(watch, last)
+
+        print('Everything is written, now it is read once more ...', flush=True); watch.ours = watch.known = None; fresh = Look(watch)
+        def look_again():
+            r = watch.ready()
+            if r[0]: raise Fail(f'The file system is not in order after the writing: {why(r[0])}. Please keep log.txt and {note.at}.')
+            return fat16.Volume(fresh, watch.blocks)
+        try: end = again(watch, look_again)
+        except fat16.Unclean as e: raise Fail(f'The file system is not in order after the writing: {e} Please keep log.txt and {note.at}.')
+        if any(end.files.get(p) != v for p, v in vol.files.items()) or any(end.folders.get(p) != v for p, v in vol.folders.items()): raise Fail(f'An old file looks different after the writing. Please keep log.txt and {note.at}.')
+        wrong = [p for p, d in new.items() if not again(watch, lambda p=p, d=d: same(watch, end, p, d))]
+        if wrong: raise Fail(f'{"/".join(wrong[0])} reads back wrong. Please keep log.txt and {note.at}.')
+        note.save('fertig'); t = int(time.time() - t0); print(f'Done: {len(new)} files, each one read back and right. {len(vol.files)} old files as before. {t // 60}:{t % 60:02d} minutes.'); done = True
+    finally:
+        try:
+            if watch.p and done: watch.ask('X', 0, 0, 1)
+        except (Gone, OSError, owl.termios.error) as e: log(f'end: {e}')
+        watch.close()
+    print('\n' + bilder.END + '\nThe books are then under Werkzeug, Hören.'); return 0
+
+
+def join_data(plan):
+    """the new clusters in pieces of 512 KB, in one go where they lie behind each other. As functions, so that not everything is in memory twice"""
+    out, spc = [], plan.vol.spc; per = LARGE // spc; todo = []
+    for p, parts in plan.where.items():
+        d = plan.folder.get(p) or plan.new[p]
+        for i, c in enumerate(parts): todo.append((c, d, i))
+    todo.sort(key=lambda x: x[0]); part = spc * 512; k = 0
+    while k < len(todo):
+        n = 1
+        while n < per and k + n < len(todo) and todo[k + n][0] == todo[k][0] + n: n += 1
+        out.append(lambda run=todo[k:k + n]: (plan.vol.lba(run[0][0]), b''.join(d[i * part:i * part + part].ljust(part, b'\0') for _, d, i in run))); k += n
+    return out
+
+
+if __name__ == '__main__':
+    try: sys.exit(main())
+    except (Fail, Gone, Other, OSError, owl.termios.error) as e: print(f'\n{e}'); sys.exit(2)
+    except KeyboardInterrupt: print('\nStopped. The watch is as it was, the same command goes on from there.\n' + bilder.END); sys.exit(130)

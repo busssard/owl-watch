@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Does the watch come back by itself after a hang? Writes nothing to the flash.
+
+  sudo ./rescue_test
+
+A program that hangs no longer feeds the watchdog of the chip. The old software sets it to about 4 seconds. This test loads a tiny
+program into the memory that makes the same setting and then really hangs (the USB loader itself feeds the watchdog, so it is no test
+to just wait there). If the USB loader comes back by itself while the cable stays in, a watch with a broken program can always be
+reached again. Safety net: if the watchdog does not come, the program restarts the chip by command after 20 seconds.
+Nobody may touch watch or cable meanwhile."""
+import os, sys, time
+sys.dont_write_bytecode = True
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+_l = SourceFileLoader('owl', os.path.join(HERE, 'owl')); owl = module_from_spec(spec_from_loader('owl', _l)); _l.exec_module(owl)
+MODE, LENGTH = 0xA0030000, 0xA0030004                        # watchdog of the MT6261
+# ARM code: interrupts off, watchdog length 0x1FE8 (4 s), mode 0x2205, feed 0x1971, then a loop. After 20 s of the 32768 Hz clock at
+# 0xA0180104, or 400 million rounds if that clock stands still, restart with 0x1209. Source: hw/hang.s
+HANG = bytes.fromhex('00000fe1c00080e300f021e148109fe548209fe5b420c1e144209fe54020c2e3b020c1e13c209fe5b820c1e138309fe5004093e534509fe5000093e5040040e00a0850e30100002a015055e2f9ffff1a1c209fe5bc21c1e1feffffea000003a0e81f00004522000071190000040118a00084d71709120000')
+
+
+def seen():
+    """which of the two faces of the watch is on the USB right now: the loader (0003), the old software (0002)"""
+    ids = {(v, p) for v, p, _ in owl.usb_devices().values()}
+    return 'loader' if ('0e8d', '0003') in ids else 'old software' if ('0e8d', '0002') in ids else None
+
+
+def main():
+    if len(sys.argv) > 1:
+        print(__doc__); return 1
+    p = owl.connect({'port': None, 'wait': 600.0, 'plan': 'a'})
+    if owl.chip(p) != 0x6261:
+        print('This is not an MT6261, so I stop here.'); return 2
+    print(f'Watchdog before: mode 0x{owl.r16(p, MODE):04x}, length 0x{owl.r16(p, LENGTH):04x}')
+    owl.run_code(p, HANG, 0x70008000)
+    t0 = time.time(); os.close(p.fd)
+    print('The little program hangs now.\n\nPlease do NOT touch the watch or the cable for one and a half minutes.', flush=True)
+    last, gone, back = 'loader', None, []
+    while time.time() - t0 < 90 and not (back and time.time() - t0 > back[0] + 6):
+        now = seen()
+        if now != last:
+            t = time.time() - t0
+            print(f'  {t:5.1f} s  ' + ('the USB loader is there' if now == 'loader' else 'the old software is there' if now else 'the watch has disappeared'), flush=True)
+            if now is None and gone is None: gone = t
+            if now == 'loader' and gone is not None: back.append(t)
+            last = now
+        time.sleep(0.02)
+    if back and gone > 14:
+        print(f'\nNOT PROVEN. The watchdog did not come. Only the safety net restarted the chip after {gone:.1f} seconds. The USB loader came back after {back[0]:.1f} seconds.'); back = []
+    elif back:
+        print(f'\nRESCUE WORKS. The chip restarted by itself after {gone:.1f} seconds, and the USB loader came back after {back[0]:.1f} seconds without any hand.')
+    elif gone is not None:
+        print(f'\nNOT PROVEN. The watch disappeared after {gone:.1f} seconds, but the USB loader did not come back by itself.')
+    else:
+        print('\nNOT PROVEN. The chip did not restart within 90 seconds. Unplug the cable and hold the button for 20 seconds.')
+    print('To end: unplug the cable and switch the watch on. Please copy everything from "Watchdog before" on.')
+    return 0 if back else 3
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except owl.Fail as e:
+        print(f'\n{e}'); sys.exit(2)
+    except OSError as e:
+        print(f'\nThe contact broke off ({e}). Please try once more.'); sys.exit(2)
+    except KeyboardInterrupt:
+        sys.exit(130)

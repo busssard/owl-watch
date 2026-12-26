@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Owl Watch</title>
+<meta name="claude:search" content="A working simulator of Owl Watch, a German learning system for a cheap kids smartwatch. Tap the watch to learn, solve puzzles, call the family, choose a clock face or use the tools. Below: how to add new questions, the state of the real watch, and all questions to read. Yellow page with a violet watch.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lexend:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffc22e,#1b1a3a);--ink:light-dark(#1b1a3a,#fff3d6);--panel:light-dark(#fff,#282750);--soft:light-dark(#5b4300,#c9c3ea);--key:light-dark(#1b1a3a,#ffc22e);--keyink:light-dark(#fff,#1b1a3a);--rule:light-dark(#e3dff2,#403f70);--hot:light-dark(#c23a26,#ff9a85);--case:#6b4fc4;--case2:#4c359c}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Lexend,Verdana,sans-serif;overflow-x:clip}
+h1,h2{font-weight:600;line-height:1.08;margin:0;text-wrap:balance}h1{font-size:clamp(32px,8vw,48px)}h2{font-size:clamp(26px,6vw,36px)}
+p{margin:0;max-width:62ch}.in{max-width:1040px;margin:auto;padding:0 18px}a{color:inherit;text-underline-offset:3px}
+button{font:600 16px Lexend,Verdana,sans-serif;min-height:46px;padding:8px 16px;border:0;border-radius:12px;background:var(--key);color:var(--keyink);cursor:pointer;touch-action:manipulation}
+:focus-visible{outline:3px solid var(--hot);outline-offset:3px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.top{padding-block:22px 34px;display:grid;gap:20px;justify-items:center}
+.top header{width:100%;display:grid;gap:8px}
+.watch{position:relative;width:min(88vw,340px);display:grid;justify-items:center;user-select:none;-webkit-user-select:none}
+.strap{width:46%;height:34px;background:var(--case2)}
+.strap.a{border-radius:10px 10px 0 0}.strap.b{border-radius:0 0 10px 10px}
+.case{position:relative;width:100%;background:var(--case);border-radius:58px;padding:16px 26px}
+.glass{background:#0b0b18;border-radius:44px;padding:26px 14px 10px;display:grid;justify-items:center;gap:8px;position:relative}
+.glass::before{content:"";position:absolute;top:11px;right:26px;width:9px;height:9px;border-radius:50%;background:#2b2b48;box-shadow:0 0 0 2px #3d3d60}
+canvas{width:100%;aspect-ratio:240/284;border-radius:18%/15%;display:block;touch-action:none;cursor:pointer;background:#1b1a3a}
+#home{width:46px;height:46px;min-height:0;padding:0;border-radius:50%;background:#0b0b18;border:3px solid #6f6f95;touch-action:none}
+#home:active{border-color:#ffc22e}
+.ctl{width:100%;max-width:420px;display:grid;gap:12px}
+.ctl label{display:flex;justify-content:space-between;font-weight:600}
+input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--key)}
+.btns{display:flex;flex-wrap:wrap;gap:10px}.btns button{flex:1 1 130px}
+.hint{font-size:15px}.ctl .chk{justify-content:flex-start;gap:10px;align-items:center;font-weight:400;font-size:15px}.chk input{width:24px;height:24px;flex:none;accent-color:var(--key)}
+@media(min-width:820px){.top{grid-template-columns:1fr 1fr;align-items:center;padding-block:44px}.top header{align-self:end}.watch{grid-row:1/3;grid-column:2}.ctl{align-self:start;justify-self:start}}
+</style>
+<main>
+<section class="in top">
+  <header>
+    <h1>Owl Watch</h1>
+    <p>A German learning watch that stops by itself. Tap the screen: this is the real watch code, running in your browser.</p>
+  </header>
+  <div class="watch">
+    <div class="strap a"></div>
+    <div class="case"><div class="glass">
+      <canvas id="scr" width="240" height="284" role="img" aria-label="Watch screen"></canvas>
+      <button id="home" aria-label="Round button on the watch"></button>
+    </div></div>
+    <div class="strap b"></div>
+  </div>
+  <div class="ctl">
+    <label for="t"><span>Simulated time</span><output id="tv" for="t">10:08</output></label>
+    <input type="range" id="t" min="0" max="1439" value="608">
+    <div class="btns"><button id="later">30 min later</button><button id="next">Next day</button><button id="fresh">Start fresh</button></div>
+    <div class="btns"><button id="walk">Walk 250 steps</button><button id="shake">Shake the watch</button><button id="tilt">Tilt the watch</button><button id="ring">Grandma calls</button><button id="friend">A friend calls</button><button id="stranger">Unknown number calls</button></div>
+    <label class="chk"><input type="checkbox" id="phone" checked> <span>With telephone (needs a watch with 4G, the A23 shows no telephone)</span></label>
+    <label class="chk"><input type="checkbox" id="empty"> <span>Battery almost empty: after two minutes the battery saver begins</span></label>
+    <p class="hint" id="state" aria-live="polite"></p>
+    <p class="hint"><b>Parent area:</b> hold the round button for 2 seconds. The PIN is 1234.<br><b>SOS:</b> keep holding for 5 seconds, or tap Anrufen, SOS.<br><b>Contacts:</b> Anrufen, then the pencil and the PIN, or press a contact for a second. Up to 8 for the family and 5 friends.<br><b>Sleep mode:</b> move the time past 20:00, then press the round button for the night light.<br>Camera, calls and steps are only played here. Voice memos use your microphone if you allow it and stay in this tab. The two small books under Werkzeug, Hören are folk songs and murmuring made by a program.</p>
+    <p class="hint" id="err" role="alert"></p>
+  </div>
+</section>
+
+<style>
+.rules{background:#2c66d9;color:#fff;padding-block:38px}
+.rules ul{list-style:none;margin:22px 0 0;padding:0;display:grid;gap:18px 34px;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr))}
+.rules b{display:block;font-size:20px;font-weight:600;line-height:1.25;margin-bottom:4px}
+</style>
+<section class="rules"><div class="in">
+  <h2>What the girls can do, and where it ends</h2>
+  <ul>
+    <li><b>Learning ends</b>8 tasks, then 30 minutes of rest with an idea for something real. 3 rounds per day, puzzles included.</li>
+    <li><b>Puzzles</b>Number rows, patterns, odd one out and pairs. A wrong answer shows the rule.</li>
+    <li><b>Calls</b>8 people. Parents always, everybody else shares 30 minutes per day. Unknown numbers never get through.</li>
+    <li><b>SOS</b>Hold the button for 5 seconds. It calls the parents one after the other until somebody speaks.</li>
+    <li><b>Clock faces</b>Ten to choose from, a painted one and a photo. One change per day.</li>
+    <li><b>Camera and films end</b>10 minutes per day together, one film is 15 seconds at most.</li>
+    <li><b>Listening ends softly</b>60 minutes per day for audiobooks and music, in the evening always with a sleep timer. Every book keeps its place.</li>
+    <li><b>Sleep mode</b>From 20:00 to 8:00 only a clock, a dim night light, the parents and SOS. The alarm still rings.</li>
+    <li><b>Tools without a limit</b>Alarm, timer, stopwatch, dice from W4 to W20, steps, school bag, drawn notes, voice memos, calculator, calendar, light.</li>
+    <li><b>Nothing to chase</b>No points, no streaks, no step goals. Steps are a plain number.</li>
+    <li><b>You see the day</b>The report shows right answers, rounds, steps, phone and camera minutes, and wrong PIN tries.</li>
+    <li><b>The PIN is protected</b>Three free tries, then 1, 5, 15 and 60 minutes of waiting.</li>
+    <li><b>It grows with them</b>Every question has a school year. You raise the year in the parent area.</li>
+  </ul>
+</div></section>
+
+<style>
+.linux{padding-block:38px}
+.linux ol{margin:22px 0 0;padding:0;list-style:none;display:grid;gap:26px}
+.linux h3{font-size:20px;font-weight:600;line-height:1.25;margin:0 0 6px}
+.cmd{display:flex;gap:10px;align-items:center;background:#1b1a3a;color:#fff3d6;border-radius:12px;padding:8px 8px 8px 16px;margin-top:10px;max-width:620px}
+.cmd code{flex:1;font:15px/1.5 ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere}.cmd button{background:#ffc22e;color:#1b1a3a;min-height:44px}
+:root[data-theme=dark] .cmd{background:#282750}@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .cmd{background:#282750}}
+</style>
+<section class="linux"><div class="in">
+  <h2>New questions every year</h2>
+  <p style="margin-top:10px">All content is in one text file, inhalt.txt. The program stays the same.</p>
+  <ol>
+    <li><h3>1. Write</h3><p>One line per question, with the school year in front. Phone numbers go into kontakte.txt and never into this page.</p><div class="cmd"><code>3 | Welcher Planet ist rot? | Mars | Venus | Jupiter | Rost färbt ihn.</code><button>Copy</button></div></li>
+    <li><h3>2. Check and pack</h3><p>The tool measures every text with the real font and names the line if something does not fit.</p><div class="cmd"><code>python3 tools/inhalt.py</code><button>Copy</button></div></li>
+    <li><h3>3. Load</h3><p>Plug in the watch while it is on, then switch it off. It starts from memory, the old software stays in the watch.</p><div class="cmd"><code>sudo ./linux/owl start</code><button>Copy</button></div></li>
+  </ol>
+</div></section>
+
+<style>
+.parts{background:var(--panel);padding-block:38px}
+.parts p{margin-top:10px}
+table{width:100%;border-collapse:collapse;margin-top:20px;font-size:15px}
+th{text-align:start;font-weight:600;padding:8px 14px 8px 0;border-bottom:2px solid var(--ink)}
+td{padding:12px 14px 12px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+td:first-child{font-weight:600;width:24%}
+.no{color:var(--hot);font-weight:600}
+@media(max-width:600px){.stack thead{display:none}.stack tr{display:block;padding-block:12px;border-bottom:1px solid var(--rule)}.stack td{display:block;width:auto!important;border:0;padding:2px 0}.stack td:first-child{font-size:18px}.stack td[data-l]::before{content:attr(data-l) ": ";font-weight:600}}
+</style>
+<section class="parts"><div class="in">
+  <h2>What stands between this page and the wrist</h2>
+  <p>State of 25 December 2026, taken from the watch and from its old software.</p>
+  <table class="stack">
+    <thead><tr><th>Part</th><th>What we know</th><th>State</th></tr></thead>
+    <tbody>
+      <tr><td>Chip</td><td data-l="Known">MT6261 confirmed by the watch itself</td><td data-l="State">Backup of the old software: 4 MB, read twice, both the same</td></tr>
+      <tr><td>Screen</td><td data-l="Known">GC9307, 240 x 284, start sequence recorded from the old software</td><td data-l="State">Driver ready, not yet tried on the watch</td></tr>
+      <tr><td>Touch</td><td data-l="Known">CST816D on pins 10, 11 and 4, from the old software</td><td data-l="State">Driver ready, not yet tried on the watch</td></tr>
+      <tr><td>Steps</td><td data-l="Known">QMA6981 or QMA7981, settings from the old software</td><td data-l="State">Driver ready, its two pins are a guess</td></tr>
+      <tr><td>Battery, motor, light</td><td data-l="Known">Known from the ALTROM project</td><td data-l="State">Ready, not yet tried. Charging is not supervised</td></tr>
+      <tr><td>Saving</td><td data-l="Known">Flash chip known</td><td data-l="State" class=no>Missing: after switching off everything is forgotten</td></tr>
+      <tr><td>Voice memo, camera</td><td data-l="Known">Storage chip and camera BF30A2 found</td><td data-l="State" class=no>No driver yet</td></tr>
+      <tr><td>Calls and SOS</td><td data-l="Known">The chip can only use 2G. Telekom ends it in Germany on 30 June 2028</td><td data-l="State" class=no>Not possible with our program on this watch. Ready for a 4G watch</td></tr>
+    </tbody>
+  </table>
+</div></section>
+
+<style>
+.all{background:var(--panel);padding-block:38px 46px}
+.all details{margin-top:18px;border-top:1px solid var(--rule);padding-top:12px}.all summary{font-weight:600;font-size:18px;min-height:44px;cursor:pointer}
+.all ul{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:12px 34px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}.all b{font-weight:600}
+</style>
+<section class="all"><div class="in">
+  <h2>Everything the watch asks</h2>
+  <p>Read it before the girls do. Each knowledge question comes back only after all the others.</p>
+  <details><summary>Music, art, books, women, nature, manners, history</summary><ul id="facts" lang="de"></ul></details>
+  <details><summary>Countries: flag and capital</summary><ul id="lands" lang="de"></ul></details>
+  <details><summary>Words: article, English, French</summary><ul id="words" lang="de"></ul></details>
+</div></section>
+</main>
+
+<script src="owl-core.js"></script>
+<script src="owl-books.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id), DAY = 86400;
+const cv = $('scr'), cx = cv.getContext('2d'), img = cx.createImageData(240, 284);
+const local = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 1000 - 946684800;   // seconds since 2000, local date
+const li = (b, t) => { const e = document.createElement('li'), x = document.createElement('b'); x.textContent = b; e.append(x, ' ' + t); return e; };
+$('facts').append(...OWL_FACTS.map(f => li(f[0], f[1] + '. ' + f[2] + ' (Klasse ' + f[3] + ')'))); $('lands').append(...OWL_LANDS.map(f => li(f[0], f[1] + ' (Klasse ' + f[2] + ')'))); $('words').append(...OWL_WORDS.map(f => li(f[0], f[1] + ', ' + f[2] + ' (Klasse ' + f[3] + ')')));
+for (const b of document.querySelectorAll('.cmd button')) b.onclick = async () => { try { await navigator.clipboard.writeText(b.previousElementSibling.textContent); b.textContent = 'Copied'; } catch { b.textContent = 'Please select'; } setTimeout(() => b.textContent = 'Copy', 1800); };
+let owl, base, t0;                                     // watch time = base + time since t0
+const clock = () => Math.floor(base + (performance.now() - t0) / 1000);
+const setClock = s => { base = s; t0 = performance.now(); };
+const show = () => { const m = Math.floor(clock() % DAY / 60); $('tv').value = Math.floor(m / 60) + ':' + String(m % 60).padStart(2, '0'); if (document.activeElement !== $('t')) $('t').value = m; };
+
+/* The sound of the watch. The numbers of its samples are the time of the audio clock. A piece of 40 ms is fetched a little ahead, and once more when a finger has changed something */
+const RATE = 16000; let ac, next = 0, playing = [];
+function wake() {                                        // browsers allow sound only after a touch
+  if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+  try { ac = new AudioContext({ sampleRate: RATE, latencyHint: 'interactive' }); owl.os_sound_rate(RATE); } catch { ac = null; }
+}
+function sound_() {
+  if (!ac || ac.state !== 'running') return;
+  const now = Math.floor(ac.currentTime * RATE), heard = now - Math.floor((ac.outputLatency || ac.baseLatency || 0) * RATE), near = now + 160, r = owl.os_sound(0, 0, next, heard), room = owl.os_pack_room();
+  if (r > 1 && next > near) { next = near; for (const p of playing) if (p.end > near) p.src.stop(near / RATE); }
+  playing = playing.filter(p => p.end > now); if (!r) return; if (next < near) next = near;
+  for (const until = now + RATE * (document.hidden ? 1.6 : .14); next < until; next += 640) {
+    owl.os_sound(room, 640, next, heard); const b = ac.createBuffer(1, 640, RATE), d = b.getChannelData(0), v = new Int16Array(owl.memory.buffer, room, 640), src = ac.createBufferSource();
+    for (let i = 0; i < 640; i++) d[i] = v[i] / 32768;
+    src.buffer = b; src.connect(ac.destination); src.start(next / RATE); playing.push({ src, end: next + 640 });
+  }
+}
+async function sing(blob) {                              // what the microphone has heard goes to the piano, 8000 samples a second
+  let v = new Int16Array(0);
+  try { const b = await ac.decodeAudioData(await blob.arrayBuffer()), o = new OfflineAudioContext(1, Math.ceil(b.duration * 8000), 8000), s = o.createBufferSource(); s.buffer = b; s.connect(o.destination); s.start(); v = Int16Array.from((await o.startRendering()).getChannelData(0), x => Math.max(-1, Math.min(1, x)) * 32767); } catch {}
+  const room = owl.os_pack_room(); for (let i = 0; i < v.length; i += 4000) { const part = v.subarray(i, i + 4000); new Int16Array(owl.memory.buffer, room, part.length).set(part); owl.os_record(room, part.length); }
+  owl.os_record(0, 0);
+}
+const tape = () => { const p = owl.os_pack_room(), at = owl.os_tape(p, p + 4); return new Uint8Array(owl.memory.buffer, at, new Int32Array(owl.memory.buffer, p, 1)[0]); };      // the recorded voice of the piano
+
+let wanted = 0, answer, steps = 0, heard = 0, rec, player; const tapes = {};
+async function voice(v) {                                // 0 quiet, 0x100 + place: record, 0x200 + place: play, 0x300: for the piano
+  if (v === heard) return; const old = heard; heard = v;
+  if ((old >> 8 === 1 || old >> 8 === 3) && rec) { rec.stop(); rec = null; } if (old >> 8 === 2 && player) { player.pause(); player = null; }
+  const slot = v & 255;
+  if (v >> 8 === 1 || v >> 8 === 3) { if (v >> 8 === 1) delete tapes[slot]; try {
+    const mic = await navigator.mediaDevices.getUserMedia({ audio: true }), off = () => mic.getTracks().forEach(t => t.stop());
+    if (heard !== v) return off();
+    const r = new MediaRecorder(mic), parts = []; r.ondataavailable = e => parts.push(e.data); r.onstop = () => { off(); const b = new Blob(parts, { type: r.mimeType }); if (v >> 8 === 3) sing(b); else tapes[slot] = b; }; r.start(); rec = r;
+  } catch { $('err').textContent = 'No microphone here: the memo is recorded without sound.'; if (v >> 8 === 3) owl.os_record(0, 0); } }
+  if (v >> 8 === 2 && tapes[slot]) { player = new Audio(URL.createObjectURL(tapes[slot])); player.play().catch(() => {}); }
+}
+/* the books: the core gives an order (file, place, loudness), the browser plays it and says where it is */
+let order = 0, sound, bell = 0;
+const bytes = t => Uint8Array.from(atob(t), c => c.charCodeAt(0)), word = p => { const m = new Uint8Array(owl.memory.buffer); let s = ''; while (m[p]) s += String.fromCharCode(m[p++]); return s; };
+function books() {
+  const w = owl.os_hear_want();
+  if (w !== order) {
+    order = w; if (sound) { sound.onended = sound.onerror = null; sound.pause(); URL.revokeObjectURL(sound.src); sound = null; }
+    if (w) {
+      const file = OWL_BOOKS[word(owl.os_hear_file())], from = owl.os_hear_from() / 1000, a = sound = new Audio();
+      a.onended = () => { owl.os_hear_end(w, 1); books(); }; a.onerror = () => owl.os_hear_end(w, 0);
+      if (!file) { owl.os_hear_end(w, 0); return; }
+      a.src = URL.createObjectURL(new Blob([bytes(file)], { type: 'audio/mpeg' })); a.volume = 0; a.currentTime = from; a.play().catch(() => owl.os_hear_end(w, 0));
+    }
+  }
+  if (sound) { sound.volume = Math.min(1, (owl.os_hear_volume() / 13) ** 1.6); if (performance.now() - bell > 500 && !sound.paused && sound.readyState > 2) { bell = performance.now(); owl.os_hear_at(order, Math.floor(sound.currentTime * 1000)); } }
+}
+const places = () => new Uint8Array(owl.memory.buffer, owl.os_hear_save(), owl.os_hear_save_size());
+let tones, horn, noted = 0;
+function note(hz) {                                     // the police car of Farbcode: a soft tone while the watch asks for one
+  if (hz === noted) return; noted = hz;
+  try {
+    if (horn) { horn.stop(); horn = null; } if (!hz) return;
+    tones = tones || new AudioContext(); const quiet = tones.createGain(); quiet.gain.value = .04; horn = tones.createOscillator(); horn.frequency.value = hz; horn.connect(quiet).connect(tones.destination); horn.start();
+  } catch { horn = null; }
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) note(0); });
+function incoming(n) { const m = new Uint8Array(owl.memory.buffer, owl.os_pack_room(), 32); m.fill(0); new TextEncoder().encodeInto(n, m); const ok = owl.os_call_incoming_code(); $('err').textContent = ok ? '' : 'The watch rejected this call: unknown number, sleep or school mode, no time left or no telephone.'; frame(); }
+
+// The light of the glass, as on the watch: a short press on the clock switches it off, a touch or the button only brings it back, an alarm, a call and a sip of water too
+let dark = false, woke = 0;
+function light(on) { if (dark !== on) return; dark = !on; owl.os_dark(dark ? 1 : 0); }
+
+function frame() {
+  owl.os_battery($('empty').checked ? 8 : 80, 0); owl.os_tick(clock(), Math.floor(performance.now())); sound_();
+  if (owl.os_off_now()) light(false);
+  const up = owl.os_wake() || owl.os_alarm() ? 1 : 0; if (up && !woke) light(true); woke = up;
+  const nt = owl.os_new_time() >>> 0; if (nt) setClock(nt);
+  const want = owl.os_call_want(); if (want !== wanted) { wanted = want; clearTimeout(answer); if (want === 1) answer = setTimeout(() => owl.os_call_event(1), 4000); }
+  voice(owl.os_voice_state()); books(); note(owl.os_note());
+  const ring = owl.os_alarm(), st = ring ? (ring > 1 ? 'The alarm rings: motor and loud tone.' : 'The alarm rings: motor and soft tone.') : '';
+  if ($('state').textContent !== st) $('state').textContent = st;
+  cv.style.filter = `brightness(${dark || owl.os_lights_off() ? 0 : .3 + .7 * Math.log(owl.os_level() / 17) / Math.log(10000 / 17)})`;
+  const rowAt = owl.os_pack_room(), moves = owl.os_shift(rowAt), row = new Int32Array(owl.memory.buffer, rowAt, 1)[0];   // pages that move: the glass shows the strip from this row on
+  if (moves || owl.os_dirty()) {
+    const d = img.data, all = moves ? 0 : new Uint16Array(owl.memory.buffer, owl.os_fb(), 240 * 284);    // the whole glass, small enough to be copied every time
+    for (let y = 0, j = 0; y < 284; y++) for (let k = 0, f = moves ? new Uint16Array(owl.memory.buffer, owl.os_line(row + y), 240) : all.subarray(y * 240); k < 240; k++, j += 4) {
+      const c = f[k], r = c >> 11, g = c >> 5 & 63, b = c & 31;
+      d[j] = r << 3 | r >> 2; d[j + 1] = g << 2 | g >> 4; d[j + 2] = b << 3 | b >> 2; d[j + 3] = 255;
+    }
+    cx.putImageData(img, 0, 0);
+  }
+  show();
+}
+const saved = () => new Uint8Array(owl.memory.buffer, owl.os_save(), owl.os_save_size());
+const at = e => { const r = cv.getBoundingClientRect(); return [Math.max(0, Math.min(239, Math.floor((e.clientX - r.left) * 240 / r.width))), Math.max(-22, Math.min(261, Math.floor((e.clientY - r.top) * 284 / r.height) - 22))]; };    // the pages begin 22 rows below the edge of the glass
+
+async function start(old) {
+  try {
+    const raw = Uint8Array.from(atob(OWL_WASM), c => c.charCodeAt(0));
+    owl = (await WebAssembly.instantiate(raw)).instance.exports;
+  } catch (e) { $('err').textContent = 'The simulator could not start in this browser: ' + e.message; return; }
+  const pack = Uint8Array.from(atob(OWL_PACK), c => c.charCodeAt(0)), keep = owl.memory.grow(1) * 65536;   // the content sits behind the program, like on the watch
+  new Uint8Array(owl.memory.buffer).set(pack, keep); if (!owl.os_content(keep, pack.length)) $('err').textContent = 'The content packet is damaged, the built in one is used.';
+  const parts = () => { owl.os_camera(1); owl.os_voice(3); owl.os_steps(steps); owl.os_battery(80, 0); owl.os_phone($('phone').checked ? 1 : 0); };
+  if (typeof OWL_BOOKS !== 'undefined') { const l = bytes(OWL_BOOKS['LISTE.BIN']), at = owl.memory.grow(Math.ceil(l.length / 65536)) * 65536; new Uint8Array(owl.memory.buffer).set(l, at); owl.os_books(at, l.length); }
+  owl.os_init(Date.now() >>> 0); parts();
+  setClock(old && old.time ? old.time : local(new Date()) + 10 * 3600 + 8 * 60);
+  if (old && old.save && old.save.length === owl.os_save_size()) { saved().set(old.save); owl.os_loaded(); }
+  if (old && old.tape && old.tape.length === tape().length) tape().set(old.tape);
+  if (old && old.hear && old.hear.length === owl.os_hear_save_size()) { places().set(old.hear); owl.os_hear_loaded(); }
+  cv.addEventListener('pointerdown', e => { e.preventDefault(); wake(); if (dark) { light(true); frame(); return; } cv.setPointerCapture(e.pointerId); touch(e, 1); frame(); });
+  const touch = (e, down) => owl.os_touch_at(...at(e), down, Math.floor(performance.now()));
+  cv.addEventListener('pointermove', e => { if (cv.hasPointerCapture(e.pointerId)) { touch(e, 1); sound_(); } });
+  cv.addEventListener('pointerup', e => { touch(e, 0); frame(); }); cv.addEventListener('pointercancel', () => owl.os_touch(-1000, -1000, 0));
+  const h = $('home'), up = () => { owl.os_home(0); frame(); };
+  h.addEventListener('pointerdown', e => { h.setPointerCapture(e.pointerId); wake(); if (dark) { light(true); frame(); return; } owl.os_home(1); });
+  h.addEventListener('pointerup', up); h.addEventListener('pointercancel', up);
+  h.addEventListener('contextmenu', e => e.preventDefault()); cv.addEventListener('contextmenu', e => e.preventDefault());
+  h.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) { e.preventDefault(); if (dark) { light(true); frame(); return; } owl.os_home(1); } });
+  h.addEventListener('keyup', e => { if (e.key === 'Enter' || e.key === ' ') up(); });
+  $('t').addEventListener('input', e => { const s = clock(); setClock(s - s % DAY + e.target.value * 60); frame(); });
+  $('later').onclick = () => { setClock(clock() + 1800); frame(); };
+  $('next').onclick = () => { const s = clock(); setClock(s - s % DAY + DAY + 10 * 3600); frame(); };
+  const move = (x, y, z) => owl.os_motion(x | 0, y | 0, z | 0, Math.floor(performance.now()));      // the same clock as in os_tick()
+  let hand = 0; $('shake').onclick = () => { const t = performance.now(); clearInterval(hand); hand = setInterval(() => { const s = (performance.now() - t) / 1000; if (s > 1.2) { clearInterval(hand); hand = 0; move(0, 0, 1000); return; } move(1900 * Math.sin(s * 26), 1300 * Math.sin(s * 19 + 1), 1000); }, 25); };
+  const TILT = [[0, 0, 1000], [90, -50, 990], [50, -999, 0], [998, 60, 0]]; let lie = 0, real = 0; $('tilt').onclick = () => { lie = (lie + 1) % TILT.length; };
+  setInterval(() => { if (!real && !hand && owl.os_wants_shake()) move(...TILT[lie].map(x => x + Math.random() * 6 - 3)); }, 40);      // without a sensor the watch lies on a table, or as the button wants it
+  window.addEventListener('devicemotion', e => { const a = e.accelerationIncludingGravity; if (a && a.x !== null) real = 1; if (real && a && !hand) move(a.x * 102, -a.y * 102, a.z * 102); });
+  $('walk').onclick = () => { owl.os_steps(steps += 250); frame(); };
+  $('ring').onclick = () => incoming('+491510000003'); $('friend').onclick = () => incoming('+491510000091'); $('stranger').onclick = () => incoming('+4940123456'); $('empty').onchange = () => owl.os_battery(-1, 1); $('phone').onchange = () => { owl.os_phone($('phone').checked ? 1 : 0); frame(); };
+  $('fresh').onclick = () => { owl.os_init(Date.now() >>> 0); parts(); setClock(local(new Date()) + 10 * 3600 + 8 * 60); frame(); };
+  window.claude?.hot?.snapshot(() => ({ save: [...saved()], hear: [...places()], tape: [...tape()], time: clock() }));
+  frame(); (function next() { frame(); requestAnimationFrame(next); })(); setInterval(() => document.hidden && frame(), 250);   // with the pictures of the browser, so that pages move smoothly
+}
+window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data ?? null);
+}
+</script>
+</body>
+</html>

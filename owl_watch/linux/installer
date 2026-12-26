@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Puts Owl Watch on a watch: first the software, then the audiobooks. Uses the tools restore and buecher, asks before it writes the software.
+
+  sudo ./installer                  everything, step by step
+  sudo ./installer software         only the software
+  sudo ./installer buecher          only the audiobooks
+  sudo ./installer buecher kasper   only the books with this word in the title, several with commas
+       ./installer pruefen          only looks at the files on this PC. No watch and no sudo needed
+
+What it does for you:
+  * checks the files on this PC: image whole, the unwanted functions of the original are off (stock/check_safe.py), all books there
+  * stops ModemManager, which may grab the watch, and starts it again at the end
+  * compares the watch with all images we know. Something unknown in it: it stops and writes nothing
+  * keeps everything that was said in backup/installer
+The bootloaders and the file system with IMEI and radio calibration are never written, that is a rule of restore. If something breaks off: start the same command again.
+What it cannot do: plug in, switch off, and the settings of the parents. The watch keeps those by itself (stock/speicher.h).
+
+Options: --image FILE, --books FOLDER, --project FOLDER (with backup and hoerbuch), --ports A,B (only for tests)"""
+import glob, os, re, subprocess, sys, time
+sys.dont_write_bytecode = True
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+SEC, ROM, FILES, SIZE = 0x1000, 0xA000, 0x3D5000, 0x400000                  # as in restore
+
+
+class Stop(Exception): pass
+
+
+def tool(name):
+    l = SourceFileLoader(name, os.path.join(HERE, name)); m = module_from_spec(spec_from_loader(name, l)); l.exec_module(m); return m
+
+
+def project():
+    """the folder with backup and hoerbuch. A second working folder of git (worktree) has neither, there .git names the first one"""
+    top = os.path.realpath(os.path.join(HERE, '../..'))
+    if not os.path.isdir(top + '/backup/images') and os.path.isfile(top + '/.git'):
+        m = re.match(r'gitdir: (.*)/\.git/worktrees/', open(top + '/.git').read())
+        if m: return m[1]
+    return top
+
+
+class Log:
+    def __init__(self): self.f = None
+    def open(self, path, own): self.f = open(path, 'a'); own(path)
+    def say(self, s='', end='\n'):
+        print(s, end=end, flush=True); self.keep(s + end)
+    def keep(self, s):
+        if self.f: self.f.write(s); self.f.flush()
+    def ask(self, question):
+        while True:
+            print(f'\n>>> {question} (ja/nein) ', end='', flush=True); a = sys.stdin.readline(); self.keep(f'\n>>> {question} {a}')
+            if not a: raise Stop('No answer. Nothing more was done.')
+            if a.strip().lower() in ('ja', 'j', 'yes', 'y'): return True
+            if a.strip().lower() in ('nein', 'n', 'no'): return False
+
+
+log = Log()
+
+
+def run(words, answer=None):
+    """starts one of our tools and shows what it says. answer(text) is asked when the tool waits for the phrase. Gives the result and the text"""
+    p = subprocess.Popen([sys.executable, *words], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(os.environ, PYTHONUNBUFFERED='1'))
+    text, asked = '', False
+    while True:
+        try:
+            d = os.read(p.stdout.fileno(), 65536)
+            if not d: break
+            s = d.decode(errors='replace'); text += s; print(s, end='', flush=True); log.keep(s.replace('\r', '\n'))
+            if answer and not asked and text.endswith('to start: '):
+                asked = True; p.stdin.write((answer(text) + '\n').encode()); p.stdin.flush()
+        except KeyboardInterrupt:                                            # the tool has got it too and ends in order, its last words are important
+            continue
+    return p.wait(), text
+
+
+# ---------- what may be in the watch
+def spread(places):
+    """'0x00a000, 0x00c000 to 0x00dfff (2 pieces)' as a set of pieces"""
+    out = set()
+    for a, b in re.findall(r'0x([0-9a-f]{6})(?: to 0x([0-9a-f]{6}))?', places): out |= set(range(int(a, 16), int(b or a, 16) + 1, SEC))
+    return out
+
+
+def known(image, top):
+    """{name: pieces of the program that differ from the image} for all images and backups of this project"""
+    out = {}
+    for f in sorted(glob.glob(top + '/backup/images/*.bin') + glob.glob(top + '/backup/firmware_original.bin') + glob.glob(top + '/backup/*/firmware_original.bin')):
+        d = open(f, 'rb').read()
+        if len(d) == SIZE and d != image: out[os.path.relpath(f, top + '/backup')] = {a for a in range(ROM, FILES, SEC) if d[a:a + SEC] != image[a:a + SEC]}
+    return out
+
+
+def judge(text, versions):
+    """may this watch get the image? Gives yes or no and the reason"""
+    n = re.search(r'bootloaders (\d+), program (\d+), file system (\d+)', text); boot = re.search(r'^  bootloaders: (.*)$', text, re.M); prog = re.search(r'^  program: (.*)$', text, re.M)
+    if not n or not prog: return False, 'The comparison could not be read.'
+    b, p = spread(boot[1]) if boot else set(), spread(prog[1])
+    if len(p) != int(n[2]) or len(b) != int(n[1]): return False, 'The comparison does not add up.'
+    if b - {0}: return False, 'The bootloaders are different from both watches we know.'       # the two watches differ in the first piece, that is normal
+    same = [k for k, v in versions.items() if v == p]
+    if same: return True, f'{len(p)} pieces, exactly as expected for a watch with an earlier version ({", ".join(same[:3])}{" and others" if len(same) > 3 else ""}).'
+    if any(p < v for v in versions.values()): return True, f'{len(p)} pieces are still missing. That looks like an installation that was broken off, it goes on now.'
+    return False, f'{len(p)} pieces are different, and that fits none of the {len(versions)} versions we know.'
+
+
+# ---------- the steps
+def look(opt):
+    """the files on this PC. Gives the image and the number of books"""
+    log.say('1. Files on this PC')
+    try:
+        image = open(opt['image'], 'rb').read(); want = open(opt['image'] + '.sha256').read().split()[0]
+    except OSError as e: raise Stop(f'{e.filename} is missing or cannot be read.')
+    import hashlib
+    if len(image) != SIZE or hashlib.sha256(image).hexdigest() != want: raise Stop('The image is damaged. Nothing was done.')
+    log.say(f'   image    {os.path.basename(opt["image"])}, whole, check sum {want[:8]}')
+    r = subprocess.run([sys.executable, os.path.join(HERE, '../stock/check_safe.py'), opt['image']], capture_output=True, text=True); log.keep(r.stdout + r.stderr)
+    if r.returncode or 'BAD' in r.stdout: raise Stop('In this image unwanted functions of the original are still active:\n' + r.stdout + r.stderr)
+    log.say(f'   safety   {r.stdout.count("good")} of {len(r.stdout.splitlines())} unwanted functions are off')
+    if 'buecher' in opt['do']:
+        b = tool('buecher')
+        try: _, files, names = b.books(opt['books'], opt['nur'])
+        except b.Fail as e: raise Stop(str(e))
+        log.say(f'   books    {len(names)}, {sum(map(len, files.values())) / 1e6:.0f} MB: ' + ', '.join(t for t, _ in names))
+    for f in ('flash_rw.bin', 'sdwrite.bin'):
+        if not os.path.exists(os.path.join(HERE, 'bin', f)): raise Stop(f'linux/bin/{f} is missing.')
+    return image
+
+
+def software(opt, image, port):
+    log.say('\n2. The software'); versions = known(image, opt['project']); state = {'said': None}
+    def answer(text):
+        ok, why = judge(text, versions); print(); log.say(('GOOD: ' if ok else 'STOP: ') + why); state['said'] = ok
+        phrase = re.search(r'Type  (WRITE \d+)  to start: $', text)
+        return phrase[1] if ok and phrase and log.ask('Write the software now?') else 'no'
+    r, text = run([os.path.join(HERE, 'restore'), '--write', '--backup', opt['image'], *(['--port', port] if port else [])], answer)
+    if r == 0 and 'Nothing to write.' in text: log.say('This software is in the watch already.')
+    elif state['said'] is False: raise Stop('Nothing was written.')
+    elif r == 1: raise Stop('Nothing was written, as you wished.')
+    elif r or 'Done. Every written piece was read back' not in text: raise Stop('The software is not finished. Please read the lines above, then start the same command again.')
+
+
+def works():
+    log.say('\n3. Look at the watch\nUnplug the cable. The watch starts, shows the old home screen for about 5 seconds, then Owl Watch opens by itself.\n'
+            'Between 20:00 and 8:00 it shows only the dark night clock. That is right: hold the button for 2 seconds, PIN 1234, Grenzen, Schlafmodus, "aus".')
+    if not log.ask('Does it show the clock, and does it feel your finger?'):
+        raise Stop('Then the books wait. The software was written and read back without a mistake, so please describe what you see.')
+
+
+def books(opt, port):
+    log.say('\n4. The audiobooks\nThey need the watch: plug it in while it is ON, then switch it OFF. It takes some minutes, the time that is left is shown.')
+    r, text = run([os.path.join(HERE, 'buecher'), 'schreiben', opt['books'], *(['--nur', opt['nur']] if opt['nur'] else []), '--ja', '--ordner', os.path.join(opt['project'], 'backup/speicher_vorher'), *(['--port', port] if port else [])])
+    if r or not ('Done: ' in text or 'Everything is in the watch already.' in text): raise Stop('The books are not finished. Please read the lines above, then start:  sudo ./installer buecher')
+
+
+def modem(what): return subprocess.run(['systemctl', what, 'ModemManager'], capture_output=True).returncode == 0
+
+
+def main():
+    a, top = sys.argv[1:], None; opt = {'image': None, 'books': None, 'project': None, 'ports': None}; words = []
+    while a:
+        w = a.pop(0)
+        if w.startswith('--') and w[2:] in opt and a: opt[w[2:]] = a.pop(0)
+        else: words.append(w)
+    opt['nur'] = words.pop() if len(words) == 2 and words[0] in ('buecher', 'pruefen') else None
+    if len(words) > 1 or words and words[0] not in ('software', 'buecher', 'pruefen'): print(__doc__); return 1
+    what = words[0] if words else 'alles'; opt['do'] = {'software': ['software'], 'buecher': ['buecher']}.get(what, ['software', 'buecher'])
+    top = opt['project'] = os.path.abspath(opt['project'] or project())
+    opt['image'] = os.path.abspath(opt['image'] or next((f for f in (top + '/backup/images/v1_home.bin', top + '/backup/images/mvp7_home.bin') if os.path.exists(f)), top + '/backup/images/v1_home.bin')); opt['books'] = os.path.abspath(opt['books'] or top + '/hoerbuch')
+    if what != 'buecher' and not os.path.isdir(opt['books']): opt['do'] = [x for x in opt['do'] if x != 'buecher']      # nobody has prepared books, then the software alone
+    if what == 'pruefen': look(opt); log.say('\nEverything is ready.'); return 0
+    if os.geteuid() and not opt['ports']: raise Stop('Please start with sudo.')
+    b = tool('bilder'); b.folder(top + '/backup/installer'); path = f'{top}/backup/installer/{time.strftime("%Y-%m-%d_%H-%M-%S")}.txt'; log.open(path, b.own)
+    ports = opt['ports'].split(',') if opt['ports'] else ['', '']; stopped = False
+    try:
+        image = look(opt)
+        if not opt['ports'] and modem('is-active'): stopped = modem('stop'); log.keep(f'ModemManager stopped: {stopped}\n')
+        if 'software' in opt['do']: software(opt, image, ports[0])
+        if len(opt['do']) == 2: works()
+        if 'buecher' in opt['do']: books(opt, ports[1])
+        log.say('\nFINISHED. Unplug the cable, the watch starts by itself. Then the settings of the parents (button 2 seconds, PIN 1234):\n'
+                '  Uhr stellen, PIN ändern, Grenzen: Schlafmodus "nach Uhr", Mehr, Extras: Name der Uhr, Mehr, Spiele: Mühle, Vier, Codewort\n'
+                'The watch keeps them on its storage chip as soon as the glass gets dark, also when it is switched off.')
+        return 0
+    except Stop as e: log.say(f'\n{e}\nEverything that was said is in {path}'); return 2
+    except KeyboardInterrupt: log.say('\nStopped. Start the same command again to go on.'); return 130
+    finally:
+        if stopped: modem('start')
+
+
+if __name__ == '__main__':
+    try: sys.exit(main())
+    except Stop as e: print(f'\n{e}'); sys.exit(2)

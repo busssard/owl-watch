@@ -1,0 +1,22 @@
+# Beispiel. Für eigene Nummern: diese Datei als kontakte.txt kopieren und dort ändern. kontakte.txt bleibt privat (.gitignore).
+# Bis zu 8 Kontakte der Familie und bis zu 5 Freunde. Das ist nur die erste Füllung: auf der Uhr kann man alles ändern (Anrufen, Stift, Eltern PIN),
+# und was dort geändert ist, bleibt. Bringt ein neues Paket andere Kontakte mit, fragt die Uhr die Eltern.
+# Name (höchstens 12 Buchstaben) | Nummer mit Landesvorwahl | immer, zeit oder freund
+#   immer: jederzeit, auch nachts und ohne Zeitgrenze. SOS ruft diese der Reihe nach an.
+#   zeit:  teilt sich die Telefonzeit der Familie am Tag (einstellbar im Elternbereich, am Anfang 30 Minuten)
+#   freund: steht auf einer eigenen Seite und hat eine eigene Zeit am Tag (am Anfang 10 Minuten, 0 schaltet Freunde aus).
+#           Nie bei SOS, und nicht im Schlafmodus, im Schulmodus oder beim Akkusparen.
+[kontakte]
+Mama | | immer
+Papa | | immer
+Oma | | zeit
+Opa | | zeit
+Uroma | | zeit
+Onkel | | zeit
+Tante | | zeit
+Schwester | | zeit
+# Mia | +49 151 00000 91 | freund
+
+# Auch Termine mit Namen gehören hierher, weil diese Datei privat bleibt. Wie es geht, steht in inhalt.txt beim Teil [termine].
+# [termine]
+# 24.5. | ganzer Tag | Geburtstag Oma

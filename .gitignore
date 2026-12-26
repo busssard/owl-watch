@@ -1,0 +1,23 @@
+# private: contacts, everything read from a real watch (IMEI, calibration, vendor firmware)
+backup/
+*.part
+hw_report.txt
+owl_watch/kontakte.txt
+owl_watch/linux/bin/inhalt.bin
+
+# generated
+owl_watch/build/
+owl_watch/linux/hw/obj/
+__pycache__/
+*.pyc
+watch_settings.txt
+
+# audiobooks and music are private copies
+hoerbuch/
+
+# facts about the telephone part of the original, not published (see README.md)
+owl_watch/stock/sym_phone.h
+owl_watch/stock/notes/phone.md
+
+# the boot ROM of the chip, for the emulator
+brom.bin

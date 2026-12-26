@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Compares the watch with the backup of its old software and can write the backup back.
+
+  sudo ./restore id                 asks the flash chip for its name, and whether a long press always switches the watch off. Changes nothing
+  sudo ./restore                    compares watch and backup, shows what differs. Changes nothing
+  sudo ./restore --write            writes back the 4 KB pieces that differ, asks before it starts
+       --with-boot                  also the two bootloaders (only needed if they were damaged)
+       --with-files                 also the file system with settings, IMEI and radio calibration
+Options: --port /dev/ttyUSB0, --wait 600, --backup FILE (also an image made by stock/patch.py, FILE.sha256 must lie next to it)
+
+Without --write a helper is loaded that contains no code for erasing or writing.
+Plug in the watch while it is ON, then switch it OFF with its button and let go."""
+import hashlib, os, struct, sys, time, zlib
+sys.dont_write_bytecode = True
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+_l = SourceFileLoader('owl', os.path.join(HERE, 'owl'))
+owl = module_from_spec(spec_from_loader('owl', _l)); _l.exec_module(owl)
+Fail = owl.Fail
+SIZE, SEC, ROM, FILES = 0x400000, 0x1000, 0xA000, 0x3D5000
+NAMES = {0xC22536: 'Macronix MX25U3235', 0xEF4016: 'Winbond W25Q32', 0xC22016: 'Macronix 4 MB', 0xEF7016: 'Winbond W25Q32', 0xC86016: 'GigaDevice GD25LQ32'}
+WHY = {1: 'the flash does not answer in time', 2: 'unknown flash chip', 3: 'the flash is in four wire mode', 4: 'the flash is write protected',
+       5: 'place not allowed', 6: 'erasing did not work', 7: 'reading back gives something else', 8: 'the flash does not allow writing', 100: 'the data arrived damaged'}
+
+
+END = ('To end: unplug the cable, the watch should then restart by itself. If it stays dark, switch it on with its button. If it does not react, hold\n'
+       'the button for about 20 seconds.')
+
+
+def ask(p, data, n, t=60.0):
+    p.write(data)
+    return [p.u32('helper', t) for _ in range(n)]
+
+
+def check(result, what):
+    if result:
+        raise Fail(f'{what}: {WHY.get(result, result)}')
+
+
+def crc(p, a, n):
+    s, c = ask(p, b'C' + struct.pack('>II', a, n), 2)
+    check(s, f'Reading at 0x{a:06x}')
+    return c
+
+
+def put(p, a, data):
+    """one piece in small portions. Bytes can get lost on the way: then zeros fill up the rest and the check sum refuses it"""
+    out = b'W' + struct.pack('>I', a) + data + struct.pack('>I', zlib.crc32(data))
+    for i in range(0, len(out), 256):
+        p.write(out[i:i + 256]); time.sleep(0.002)
+    r, tries = p.read(4, 8), 0
+    while not r and tries < 6000:
+        p.write(b'\0'); r = p.read(4, 0.01); tries += 1
+    r += p.read(4 - len(r), 2) if len(r) < 4 else b''
+    if len(r) != 4:
+        raise Fail('The helper does not answer any more. Start the same command again.')
+    return struct.unpack('>I', r)[0]
+
+
+def differences(p, image):
+    """compares 64 KB at once and looks closer only where something differs"""
+    out = []
+    for a in range(0, SIZE, 0x10000):
+        if crc(p, a, 0x10000) != zlib.crc32(image[a:a + 0x10000]):
+            out += [b for b in range(a, a + 0x10000, SEC) if crc(p, b, SEC) != zlib.crc32(image[b:b + SEC])]
+        print(f'\r  comparing {(a + 0x10000) * 100 // SIZE} %', end='', flush=True)
+    print()
+    return out
+
+
+def part(a):
+    return 'boot' if a < ROM else 'files' if a >= FILES else 'program'
+
+
+def places(d):
+    """all places, neighbours as one range"""
+    out = []
+    for a in sorted(d):
+        if out and out[-1][1] == a:
+            out[-1][1] += SEC
+        else:
+            out.append([a, a + SEC])
+    return ', '.join(f'0x{a:06x}' if b - a == SEC else f'0x{a:06x} to 0x{b - 1:06x} ({(b - a) // SEC} pieces)' for a, b in out)
+
+
+def long_press(p):
+    """Only reads. The second bootloader (backup, 0x2F1C to 0x2F2E) reads the word at 0xA01C0108. Only if bits 28 and 29 are 1 or 2 it calls 0x10003EEC,
+    which switches on "a long press switches the watch off" (0xA0700F00 bits 0 and 6). See stock/notes/boot.md, section 2"""
+    try:
+        low, high = owl.r16(p, 0xA01C0108), owl.r16(p, 0xA01C010A)
+    except Fail as e:
+        print(f'LONG PRESS: NOT KNOWN. The word at 0xA01C0108 could not be read ({e}).'); return
+    n = high >> 12 & 3
+    print(f'Word at 0xA01C0108: 0x{high:04x}{low:04x}, bits 28 and 29 are {n}.')
+    if n in (1, 2) and low == high:
+        print('LONG PRESS: NOT KNOWN. Both halves are the same, so the chip may have given the wrong half. Count it as off.')
+    elif n in (1, 2):
+        print('LONG PRESS: ON. At every normal start the second bootloader switches on "a long press switches the watch off". So a hanging watch can\n'
+              'be switched off: hold the button for about 20 seconds.')
+    else:
+        print('LONG PRESS: OFF. The second bootloader does not switch on "a long press switches the watch off" (it needs 1 or 2 here). A hanging watch\n'
+              'would end only by its watchdog or with an empty battery.')
+
+
+def battery(p):
+    """millivolt, measured with the registers that ALTROM uses. Not checked on this watch yet"""
+    for a, v in ((0xA0730010, 4), (0xA079000C, 0x80), (0xA079000C, 0), (0xA0790000, 0), (0xA0790004, 0), (0xA0790008, 0)):
+        owl.w16(p, a, v)
+    owl.w16(p, 0xA0700A28, owl.r16(p, 0xA0700A28) | 0x10)
+    owl.w16(p, 0xA0790004, 1)
+    return owl.r16(p, 0xA0790010) % 1024 * 5600 // 1023
+
+
+def main():
+    a, opt, mode, flags = sys.argv[1:], {'port': None, 'wait': 600.0, 'plan': 'a', 'backup': os.path.join(HERE, '../../backup/firmware_original.bin')}, 'compare', set()
+    while a:
+        w = a.pop(0)
+        if w in ('--port', '--wait', '--backup') and a:
+            opt[w[2:]] = float(a.pop(0)) if w == '--wait' else a.pop(0)
+        elif w in ('--write', '--with-boot', '--with-files'):
+            flags.add(w)
+        elif w == 'id':
+            mode = 'id'
+        else:
+            print(__doc__); return 1
+    if mode == 'id' and flags or flags and '--write' not in flags:
+        print(__doc__); return 1
+    write = '--write' in flags
+    image = open(opt['backup'], 'rb').read()
+    want = open(opt['backup'] + '.sha256').read().split()[0]
+    if len(image) != SIZE or hashlib.sha256(image).hexdigest() != want or not image.startswith(b'SF_BOOT'):
+        raise Fail('The backup file is damaged or not the right one. Nothing was done.')
+    print('Backup file: whole, the check sum is right.')
+    helper = open(os.path.join(os.environ.get('FLASH_BIN') or os.path.join(HERE, 'bin'), 'flash_rw.bin' if write else 'flash_ro.bin'), 'rb').read()
+    end = time.time() + opt['wait']
+    while True:                                                             # as in owl: the first contact often breaks off after a moment
+        p, opt['wait'] = owl.connect(opt), max(5, end - time.time())
+        try:
+            code = owl.chip(p)
+            if code == 0x6261:
+                owl.w16(p, 0xA0030000, 0x2200)
+                for reg, keep, on in ((0xA80, 0xFFEF, 8), (0xA28, 0x7FFF, 0x4000), (0xA00, 0xFFE7, 0), (0xA04, 0xFFFC, 0), (0xA08, 0x100, 0)):
+                    owl.w16(p, 0xA0700000 + reg, owl.r16(p, 0xA0700000 + reg) & keep | on)       # as in hw/loader.c: stay on, switch off when too hot, no charging
+            break
+        except (OSError, Fail) as e:
+            os.close(p.fd)
+            if opt['port'] or time.time() > end:
+                raise
+            print(f'The contact broke off ({e}). Leave the cable in: switch the watch on, then off again.', flush=True); time.sleep(0.5)
+    if code != 0x6261:
+        raise Fail('Stopped, this is not an MT6261.')
+    if mode == 'id':
+        long_press(p)
+    if write:
+        mv = battery(p)
+        print(f'Battery: {mv / 1000:.2f} V')
+        if mv < 3600:
+            raise Fail('Below 3.60 V. Please charge the watch first, the power must not go away while writing.')
+    owl.run_code(p, helper, 0x70008000)
+    if p.u32('helper', 15) != 0x4F574C46:
+        raise Fail('The helper does not answer. Nothing was changed.')
+    ok, chip, status, ctl = ask(p, b'I', 4)
+    print(f'Flash chip: 0x{chip:06x} {NAMES.get(chip, "")}  status 0x{status & 0xFF:02x}  control 0x{ctl:08x}')
+    check(ok, 'Flash')
+    if mode == 'id':
+        print('This chip is on the list of the old software and has 4 MB. Good.\n' + END); return 0
+    diff = differences(p, image)
+    n = {k: sum(part(d) == k for d in diff) for k in ('boot', 'program', 'files')}
+    print(f'Different pieces of 4 KB: bootloaders {n["boot"]}, program {n["program"]}, file system {n["files"]}')
+    for k, name in (('boot', 'bootloaders'), ('program', 'program'), ('files', 'file system')):
+        if n[k]:
+            print(f'  {name}: ' + places(d for d in diff if part(d) == k))
+    if n['files']:
+        print('  Differences in the file system are normal, the watch writes there whenever it is used.')
+    if not write:
+        print('Nothing was changed.\n' + END); return 0
+    todo = [d for d in diff if part(d) == 'program' or f'--with-{part(d)}' in flags]
+    todo.sort(key=lambda d: (part(d) == 'boot', d))                      # the bootloaders last
+    if not todo:
+        print('Nothing to write.\n' + END); return 0
+    phrase = f'WRITE {len(todo)}'
+    print(f'\nThis writes {len(todo)} piece{"s" * (len(todo) > 1)} of 4 KB from {opt["backup"]}:\n  {places(todo)}\nDo not unplug the watch until it is done.')
+    if input(f'Type  {phrase}  to start: ').strip() != phrase:
+        print('Nothing was changed.\n' + END); return 1
+    if ask(p, b'U' + struct.pack('>II', chip ^ 0x5AFEC0DE, 2 if '--with-files' in flags else 1), 1) != [1]:
+        raise Fail('The helper does not allow writing. Nothing was changed.')
+    i = 0
+    try:
+        for i, d in enumerate(todo):
+            data = image[d:d + SEC]
+            for last in (False, False, True):
+                s = put(p, d, data)
+                if not s:
+                    break
+                if last or s in (2, 3, 4, 5):
+                    raise Fail(f'Piece 0x{d:06x}: {WHY.get(s, s)}.')
+            print(f'\r  written {i + 1} of {len(todo)}', end='', flush=True)
+        print(); i = len(todo)
+        for d in todo:
+            if crc(p, d, SEC) != zlib.crc32(image[d:d + SEC]):
+                raise Fail(f'Piece 0x{d:06x} is not right at the end.')
+    except (Fail, OSError) as e:                                            # also a lost connection
+        what = f'The connection to the watch is gone ({e}).' if isinstance(e, OSError) else e
+        raise Fail(f'{what}\nNOT FINISHED. Written so far: {i} of {len(todo)}, the next piece may be old, new or half written. Unplug the cable, get the watch into the loader\n'
+                   'again and start the same command again: it compares first and then writes what is missing. If the watch hangs or restarts all the\n'
+                   'time, just leave the cable in while this tool waits.')
+    print('Done. Every written piece was read back and is the same as in the backup file.\n' + END)
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (Fail, OSError) as e:
+        print(f'\n{e}'); sys.exit(2)
+    except KeyboardInterrupt:
+        print('\nStopped. If it was writing: start the same command again.'); sys.exit(130)

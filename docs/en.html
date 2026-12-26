@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Owl Watch, a children's watch that knows when to stop</title>
-<meta name="description" content="A calm learning watch for children. Scroll through a day, the watch goes along. It is the real program, running in your browser.">
+<meta name="description" content="A calm learning watch for children, free software for the kids' watch A23 (board Y36 / T47 V6.0, chip MediaTek MT6261). Scroll through a day, the watch goes along, in your browser.">
 <meta property="og:title" content="Owl Watch">
 <meta property="og:description" content="A children's watch that knows when to stop. Scroll through a day, the watch goes along.">
 <meta property="og:image" content="https://busssard.github.io/owl-watch/preview.png">
@@ -73,6 +73,10 @@ a{color:inherit;text-underline-offset:4px}
 .made ol{list-style:none;margin-top:44px;display:grid;gap:26px}
 .made li{display:grid;grid-template-columns:13rem minmax(0,38rem);gap:24px;align-items:baseline}
 .made li b{font-weight:300;font-size:30px;line-height:1.1;letter-spacing:-.02em;color:var(--sun)}
+.exact{background:#f4d8e4;color:var(--ink)}
+.exact ul{list-style:none;margin-top:44px;display:grid;gap:26px}
+.exact li{display:grid;grid-template-columns:minmax(0,22rem) minmax(0,38rem);gap:24px;align-items:baseline}
+.exact li>a{font-weight:600;font-size:22px;line-height:1.3}
 .asks{background:var(--sky);color:var(--ink)}
 .asks details{border-top:2px solid var(--ink);padding:6px 0;max-width:none}
 .asks details:last-of-type{border-bottom:2px solid var(--ink)}
@@ -95,7 +99,7 @@ footer p{max-width:44rem;margin-top:10px;font-size:16px}
   .hour p{margin-top:12px}
   .lang{top:8px;right:20px;z-index:3}
   .parents dl{columns:1}.three{grid-template-columns:1fr}
-  .made li{grid-template-columns:1fr;gap:4px}
+  .made li,.exact li{grid-template-columns:1fr;gap:4px}
 }
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}body,.stage,.stage::before{transition:none}}
 </style>
@@ -201,6 +205,18 @@ footer p{max-width:44rem;margin-top:10px;font-size:16px}
   </ol>
 </div></section>
 
+<section class="after exact"><div class="in">
+  <h2>For those who want the details</h2>
+  <p>Owl Watch runs on the children's watch "A23", board Y36 / T47 V6.0, chip MediaTek MT6261. The code is public, and with it everything we learned on the way.</p>
+  <ul>
+    <li><a href="https://github.com/busssard/owl-watch/blob/main/owl_watch/docs/HARDWARE.md">What is inside the watch</a><span>Board, chips and connections, and for each one how we know it. It tells you whether your watch is the same.</span></li>
+    <li><a href="https://github.com/busssard/owl-watch/blob/main/owl_watch/docs/ARCHITECTURE.md">How the program is built</a><span>The core, the layer below it that talks to the watch, and why the same code runs here in the browser.</span></li>
+    <li><a href="https://github.com/busssard/owl-watch/blob/main/owl_watch/docs/HOW_WE_DID_IT.md">How we did it</a><span>What worked, what did not, and what the reason was.</span></li>
+    <li><a href="https://github.com/busssard/owl-watch/blob/main/INSTALL.md">Build and install</a><span>Step by step on a Linux computer. The first one is a backup of your own watch. There is also <a href="https://github.com/busssard/owl-watch/blob/main/owl_watch/app/README.md">a window for it</a> (in German), so far only tried with pretend watches.</span></li>
+    <li><a href="https://github.com/busssard/owl-watch">The source code</a><span>All of it on GitHub, under the GPL 2.0. Some parts are under the GPL 3.0.</span></li>
+  </ul>
+</div></section>
+
 <section class="after asks"><div class="in">
   <h2>Everything the watch asks</h2>
   <p>In German, as on the watch. Read it before your children do.</p>
@@ -210,7 +226,7 @@ footer p{max-width:44rem;margin-top:10px;font-size:16px}
 </div></section>
 </main>
 <footer><div class="in">
-  <p>There is no download. Owl Watch fits one single model, and a finished image also contains software that belongs to the maker of the watch.</p>
+  <p>The code is public. There is no finished image to download, because it also contains software that belongs to the maker of the watch, and the device number of one single watch. So everybody builds it from the backup of their own watch. Owl Watch fits one single model.</p>
   <p>Owl Watch is a private project and has nothing to do with that maker. The typeface is Lexend, under the SIL Open Font License. This page loads nothing from other servers and counts nobody.</p>
 </div></footer>
 

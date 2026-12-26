@@ -1,0 +1,753 @@
+#!/usr/bin/env python3
+"""Owl Watch tool for Linux. Needs only Python 3.
+
+  sudo ./owl check          which chip is in the watch? changes nothing
+  sudo ./owl test           start Owl Watch from memory, then test every part step by step, writes hw_report.txt
+  sudo ./owl test2          the second test: drawing first, then what was open after the first one. Same file
+  sudo ./owl sound          has the watch sound? Three tones, and three in another way if you hear nothing. Same file
+  sudo ./owl light          how dark can the screen get? One question for each level, about a minute, best in a dark room
+  sudo ./owl start          load Owl Watch into the memory and run it, nothing is written to the flash
+
+Nothing is written to the flash. To get the old software back: unplug the cable and switch the watch on.
+The old software is copied by backup.py, one folder above owl_watch.
+
+Options: --plan b (other start sequence), --port /dev/ttyUSB0, --wait 120
+"""
+import glob, json, os, select, struct, subprocess, sys, termios, time, tty
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+BROM = ('0e8d', '0003')
+CHIPS = {0x6261: 'MediaTek MT6261 (or MT2503, same family)', 0x6260: 'MediaTek MT6260', 0x2502: 'MediaTek MT2502', 0x6255: 'MediaTek MT6255'}
+MAKERS = {'0e8d': 'MediaTek', '1782': 'Spreadtrum or Unisoc (for example SC6531)', '1e04': 'RDA or Coolsand', '4c4a': 'JieLi'}
+
+
+AGAIN = ('To try again: unplug the cable, wait 5 seconds, switch the watch on with its button (if it does not react: hold the button for 20 seconds),\n'
+         'plug the cable in, start the command again and switch the watch off.')
+
+
+class Fail(Exception):
+    pass
+
+
+def usb_devices():
+    out = {}
+    for d in glob.glob('/sys/bus/usb/devices/*'):
+        def g(n):
+            try:
+                return open(f'{d}/{n}').read().strip()
+            except OSError:
+                return ''
+        if g('idVendor'):
+            out[d] = (g('idVendor'), g('idProduct'), (g('manufacturer') + ' ' + g('product')).strip())
+    return out
+
+
+def quiet(*cmd):
+    try:
+        return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except OSError:
+        return False
+
+
+def driver():
+    """tell the kernel to give the loader mode of the chip a serial port"""
+    quiet('modprobe', 'usbserial')
+    try:
+        with open('/sys/bus/usb-serial/drivers/generic/new_id', 'w') as f:
+            f.write('0e8d 0003')
+    except OSError:
+        pass
+
+
+class Port:
+    def __init__(self, path):
+        self.fd = os.open(path, os.O_RDWR | os.O_NOCTTY)
+        tty.setraw(self.fd)
+        a = termios.tcgetattr(self.fd)
+        a[4] = a[5] = termios.B115200
+        a[2] |= termios.CLOCAL | termios.CREAD
+        termios.tcsetattr(self.fd, termios.TCSANOW, a)
+
+    def write(self, b):
+        while b:
+            b = b[os.write(self.fd, b):]
+
+    def read(self, n, t=2.0):
+        out, end = b'', time.time() + t
+        while len(out) < n and time.time() < end:
+            if select.select([self.fd], [], [], max(0, end - time.time()))[0]:
+                got = os.read(self.fd, n - len(out))
+                if not got:
+                    raise Fail('The watch has disconnected.')
+                out += got
+        return out
+
+    def echo(self, b, what):
+        """the factory loader repeats everything it understands"""
+        self.write(b)
+        r = self.read(len(b))
+        if r != b:
+            raise Fail(f'{what}: sent {b.hex()}, got {r.hex() or "nothing"}')
+
+    def u16(self, what):
+        r = self.read(2)
+        if len(r) != 2:
+            raise Fail(f'{what}: no answer')
+        return struct.unpack('>H', r)[0]
+
+    def u32(self, what, t=2.0):
+        r = self.read(4, t)
+        if len(r) != 4:
+            raise Fail(f'{what}: no answer')
+        return struct.unpack('>I', r)[0]
+
+
+def hello(p):
+    """greeting; an echoed a0 means that the loader already waits for commands (seen on the A23)"""
+    for _ in range(20):
+        p.write(b'\xa0')
+        r = p.read(1, 0.1)
+        if r == b'\xa0':
+            return
+        if r == b'\x5f':
+            for c, want in zip(b'\x0a\x50\x05', b'\xf5\xaf\xfa'):
+                p.write(bytes([c]))
+                if p.read(1, 1) != bytes([want]):
+                    raise Fail('The greeting was not completed.')
+            return
+    raise Fail('The factory loader does not answer.')
+
+
+def connect(opt):
+    """wait for the watch in loader mode, it shows up only for a few seconds"""
+    if not opt['port']:
+        if os.geteuid():
+            raise Fail('Please start with sudo.')
+        driver()
+        if quiet('pgrep', '-x', 'ModemManager'):
+            print('Note: ModemManager is running and may grab the watch. If nothing happens: sudo systemctl stop ModemManager')
+    print('Plug in the watch while it is ON. Then switch it OFF with its button and let go.\nWaiting ...', flush=True)
+    end, now, said = time.time() + opt['wait'], usb_devices(), set()
+    seen = {d for d in now if now[d][0] not in MAKERS}
+    while time.time() < end:
+        for path in [opt['port']] if opt['port'] else glob.glob('/dev/ttyUSB*') + glob.glob('/dev/ttyACM*'):
+            p = None
+            try:
+                if not opt['port'] and not is_brom(path):
+                    continue
+                p = Port(path)
+                hello(p)
+                print('>>> WATCH CONNECTED', flush=True)
+                return p
+            except (OSError, Fail, termios.error):
+                if p:
+                    os.close(p.fd)
+        for d, (v, pr, name) in usb_devices().items():
+            if d not in seen and (v, pr) != BROM and (v, pr) not in said:
+                said.add((v, pr))
+                print(f'  seen: USB {v}:{pr} {name}  maker: {MAKERS.get(v, "unknown")}', flush=True)
+        time.sleep(0.02)
+    raise Fail('No MediaTek loader found.' + (' But something else was seen, see the list above.' if said else ' Try the cable that worked for the backup.'))
+
+
+def is_brom(path):
+    d = os.path.realpath(f'/sys/class/tty/{os.path.basename(path)}/device')
+    while len(d) > 5:
+        if os.path.exists(d + '/idVendor'):
+            return (open(d + '/idVendor').read().strip(), open(d + '/idProduct').read().strip()) == BROM
+        d = os.path.dirname(d)
+    return False
+
+
+def status(p, what):
+    v = p.u16(what)
+    if v >= 0x100:
+        raise Fail(f'{what}: refused with 0x{v:04x}')
+
+
+def r16(p, addr):
+    p.echo(b'\xd0', 'read')
+    p.echo(struct.pack('>I', addr), 'address')
+    p.echo(struct.pack('>I', 1), 'length')
+    status(p, 'read status')
+    v = p.u16('value')
+    status(p, 'read end')
+    return v
+
+
+def w16(p, addr, val):
+    p.echo(b'\xd2', 'write')
+    p.echo(struct.pack('>I', addr), 'address')
+    p.echo(struct.pack('>I', 1), 'length')
+    status(p, 'write status')
+    p.echo(struct.pack('>H', val), 'value')
+    status(p, 'write end')
+
+
+def chip(p):
+    """command fd stays without an answer on the A23, so the number is read from its register"""
+    code = r16(p, 0x80000008)
+    print(f'The chip says: 0x{code:04x} = {CHIPS.get(code, "unknown")}')
+    return code
+
+
+def run_code(p, data, addr):
+    data += b'\0' * (-len(data) % 2)
+    p.echo(b'\xd7', 'load')
+    p.echo(struct.pack('>I', addr), 'address')
+    p.echo(struct.pack('>I', len(data)), 'length')
+    p.echo(struct.pack('>I', 0), 'signature')
+    if p.u16('load status') >= 0x100:
+        raise Fail('The chip refuses our loader.')
+    p.write(data)
+    got, want = p.u16('checksum'), 0
+    for i in range(0, len(data), 2):
+        want ^= data[i] | data[i + 1] << 8
+    if got != want:
+        raise Fail('The loader arrived damaged. Try again, or use another cable.')
+    p.u16('load end')
+    p.echo(b'\xd5', 'start')
+    p.echo(struct.pack('>I', addr), 'address')
+    if p.u16('start status') >= 0x100:
+        raise Fail('The chip refuses to start our loader.')
+
+
+def send(p, addr, data):
+    """our own loader takes 1 KB at a time and confirms each one"""
+    size, off, bad = 1024, 0, 0
+    while off < len(data):
+        part = data[off:off + size]
+        p.write(b'L' + struct.pack('>II', addr + off, len(part)))
+        for i in range(0, len(part), 256):
+            p.write(part[i:i + 256])
+            time.sleep(0.004 * (1 + bad))
+        p.write(struct.pack('>H', sum(part) & 0xFFFF))
+        r, tries = p.read(1, 1), 0
+        while not r and tries < 1200:                       # lost bytes: fill up until the block is complete
+            p.write(b'\0')
+            r, tries = p.read(1, 0.01), tries + 1
+        if r == b'K':
+            off += len(part); bad = max(0, bad - 1)
+        else:
+            bad += 1
+            if bad > 8:
+                raise Fail('Too many transfer errors. Try another cable or USB port.')
+        print(f'\r  {off * 100 // len(data)} %', end='', flush=True)
+    print()
+
+
+HELP = '''
+The watch should show a clock now. Control it from here:
+  click into the frame        tap on that place (if your terminal supports the mouse)
+  1 to 9                      tap, laid out like a phone keypad
+  h                           round button
+  p                           hold the round button (parent area)
+  t                           test: finger, steps, battery, button. Touch the screen and press t meanwhile
+  q                           quit (the watch keeps running until you unplug it)
+If the picture is wrong:
+  i colours inverted   m turned or mirrored    w other wiring   s slower
+Then send me the last line that starts with "screen:".
+'''
+
+
+def remote(p):
+    old = termios.tcgetattr(0)
+    print(HELP + '+' + '-' * 48 + '+\n' + ('|' + ' ' * 48 + '|\n') * 24 + '+' + '-' * 48 + '+', flush=True)
+    try:
+        tty.setcbreak(0)
+        sys.stdout.write('\x1b[?1000h\x1b[?1006h\x1b[6n')    # mouse on, ask where the cursor is
+        sys.stdout.flush()
+        base, buf = None, ''
+        while True:
+            if not select.select([0], [], [], 0.5)[0]:
+                continue
+            buf += os.read(0, 64).decode('latin1')
+            while buf:
+                if buf[0] == '\x1b':
+                    e = next((i for i, c in enumerate(buf[2:], 2) if c.isalpha()), None)
+                    if e is None:
+                        break
+                    seq, buf = buf[2:e + 1], buf[e + 1:]
+                    if seq.endswith('R'):
+                        base = int(seq[:-1].split(';')[0]) - 25
+                    elif seq.startswith('<') and seq.endswith('M') and base:
+                        b, cx, cyy = map(int, seq[1:-1].split(';'))
+                        x, y = (cx - 2) * 5 + 2, (cyy - base) * 10 + 5
+                        if b == 0 and 0 <= x < 240 and 0 <= y < 240:
+                            p.write(bytes([0xF0, x, y]))
+                    continue
+                c, buf = buf[0], buf[1:]
+                if c in '123456789':
+                    k = int(c) - 1
+                    p.write(bytes([0xF0, 40 + k % 3 * 80, 40 + k // 3 * 80]))
+                elif c == 'h':
+                    p.write(b'\xf1')
+                elif c == 'p':
+                    p.write(b'\xf2')
+                elif c == 'q':
+                    return
+                elif c == 't':
+                    p.write(b'\xf5')
+                    f, st, bat, *k = [p.u32('report', 10) for _ in range(9)]
+                    print(f'finger={"down" if f >> 31 else "up"} last place x={f >> 16 & 0x7fff} y={f & 0xffff}  steps={st}  battery={bat & 0xffff} mV  cable={bat >> 16}  button={"down" if k[5] else "up"} ({k[5]})  keys={" ".join(f"{i:04x}" for i in k[:5])}', flush=True)
+                elif c in 'imws':
+                    p.write(b'\xf4' + c.encode())
+                    r = p.read(4, 6)
+                    if len(r) == 4:
+                        print(f'screen: inverted={r[0]} turn=0x{r[1]:02x} wires={r[3] >> 4} slow={r[3] & 15}', flush=True)
+    finally:
+        sys.stdout.write('\x1b[?1000l\x1b[?1006l')
+        sys.stdout.flush()
+        termios.tcsetattr(0, termios.TCSADRAIN, old)
+
+
+def report(p):
+    p.write(b'\xf5')
+    f, st, bat, *k = [p.u32('report', 10) for _ in range(9)]
+    return {'down': f >> 31, 'x': f >> 16 & 0x7fff, 'y': f & 0xffff, 'steps': st, 'mv': bat & 0xffff, 'plugged': bat >> 16, 'keys': k}
+
+
+def accel(p):
+    p.write(b'\xf9')
+    ok, *v = [p.u32('motion', 10) for _ in range(4)]
+    return [x - (1 << 32) if x >> 31 else x for x in v] if ok else None
+
+
+def look(p, addr):
+    p.write(b'\xf8' + struct.pack('>I', addr))
+    return p.u32('register', 10)
+
+
+POWER = [0xA0700000 + x for x in (0xC0, 0x130, 0x150, 0x180, 0x190, 0x1B0, 0x1C0, 0x200, 0xA00, 0xA04, 0xA08, 0xA14, 0xA24, 0xA28, 0xA30, 0xA80, 0xC00, 0xC10, 0xC20)] + [0xA0730048]
+
+
+def own(path):
+    if os.environ.get('SUDO_UID') and os.geteuid() == 0:
+        os.chown(path, int(os.environ['SUDO_UID']), int(os.environ['SUDO_GID']))
+
+
+def notebook(info):
+    path = os.path.join(HERE, 'hw_report.txt')
+    out = open(path, 'a'); own(path)
+
+    def note(t):
+        out.write(t + '\n'); out.flush()
+
+    def ask(q):
+        a = input(q + ' '); note(f'{q} -> {a}'); return a.strip().lower()
+    note(f'=== {time.strftime("%Y-%m-%d %H:%M:%S")} {info}')
+    return path, note, ask
+
+
+def guided(p, info):
+    """asks and measures one part after the other"""
+    path, note, ask = notebook(info)
+    print('\nGUIDED TEST. Everything is written to ' + path + '\nType an answer and press Enter. Ctrl+C ends the test.\n')
+
+    note('   power chip ' + ' '.join(f'{a >> 12 & 0xff:02x}{a & 0xfff:03x}={look(p, a) & 0xffff:04x}' for a in POWER))
+    p.write(b'\xf7\x01')
+    print('1. SCREEN. You should see from top to bottom: red, green, blue, grey. A black square near the TOP LEFT corner,\n   and a thin white line around the whole edge.')
+    while True:
+        a = ask('   Is it right? y = yes, i = wrong colours like a negative, m = turned or mirrored, w = nothing or noise, s = slow or fast, x = stays wrong:')
+        if a[:1] in ('i', 'm', 'w', 's'):
+            p.write(b'\xf4' + a[:1].encode()); r = p.read(4, 15); note('   screen setting ' + r.hex()); p.write(b'\xf7\x01'); continue
+        if a[:1] in ('y', 'x'):
+            break
+        print('   Please type one of these letters: y i m w s x')
+    ask('   Is the white line visible on all four sides? If not, which is missing:')
+    p.write(b'\xf7\x00')
+
+    print('\n2. TOUCH. Hold your finger still on the place until the next line comes. The watch reacts too, that is fine.')
+    if info['touch'] == 0xFFFFFFFF:
+        print('   The touch chip does not answer, so this part is skipped.'); note('   touch: no answer')
+    for name, wx, wy in () if info['touch'] == 0xFFFFFFFF else (('top left', 30, 40), ('top right', 210, 40), ('bottom left', 30, 244), ('bottom right', 210, 244), ('middle', 120, 142)):
+        print(f'   Touch: {name}', end=' ', flush=True); end, hit = time.time() + 12, None
+        while time.time() < end and not hit:
+            r = report(p); hit = r if r['down'] else None; time.sleep(0.05)
+        t = f'x={hit["x"]} y={hit["y"]}, expected about x={wx} y={wy}' if hit else 'nothing arrived'
+        print(t); note(f'   touch {name}: {t}')
+        while hit and report(p)['down'] and time.time() < end + 5:
+            time.sleep(0.05)
+
+    print('\n3. BUTTON. Press the round button shortly when asked. Not long: a long press switches the watch off.')
+    rest = report(p)['keys']; print('   Press it now', end=' ', flush=True); end, seen = time.time() + 10, set()
+    while time.time() < end:
+        if seen:
+            end = min(end, time.time() + 0.6)
+        seen |= {(i, a ^ b) for i, (a, b) in enumerate(zip(rest, report(p)['keys'])) if a != b}; time.sleep(0.01)
+    t = ', '.join({1: 'power key at 0xA0730048', 2: 'power key at 0xA0700A80', 3: 'power key at both places'}[b] if i == 5 else f'word {i} bits {b:04x}' for i, b in sorted(seen)) or 'nothing arrived'; print(t); note(f'   button: {t}, rest {[f"{x:04x}" for x in rest]}')
+
+    print('\n4. MOTION SENSOR.')
+    a = accel(p)
+    if a is None:
+        print('   No answer, so no steps and no shaking.'); note('   motion: no answer')
+    else:
+        for how in ('flat on the table, screen up', 'standing on its edge, strap pointing down'):
+            ask(f'   Put the watch {how}, then press Enter:'); v = accel(p); print('   measured', v); note(f'   accel {how}: {v}')
+        input('   Now press Enter and shake the watch for 4 seconds, as if there were dice in it.'); end, last, big = time.time() + 4, accel(p), []
+        while time.time() < end:
+            v = accel(p)
+            if v and last: big.append(sum(abs(x - y) for x, y in zip(v, last)))
+            last = v; time.sleep(0.03)
+        print('   strongest changes', sorted(big)[-5:]); note(f'   shake changes: {big}')
+        s0 = report(p)['steps']; ask('   Walk 20 steps in place with the watch in your hand, then press Enter:'); t = f'{report(p)["steps"] - s0} steps counted'; print('   ' + t); note('   ' + t)
+
+    print('\n5. MOTOR. It should buzz for one second.')
+    p.write(b'\xf6\x01'); time.sleep(1); p.write(b'\xf6\x00'); ask('   Did it buzz? y or n:')
+    r = report(p); t = f'battery {r["mv"]} mV, charger {"seen" if r["plugged"] else "not seen"}'; print(f'\n6. BATTERY. {t}'); note('   ' + t)
+    note('   power chip ' + ' '.join(f'{a >> 12 & 0xff:02x}{a & 0xfff:03x}={look(p, a) & 0xffff:04x}' for a in POWER))
+    ask('   Is the watch getting warm? y or n (if yes, unplug it now):')
+    ask('7. Anything else you noticed:')
+    print('\nDone. The report is in ' + path + '\nThe watch keeps running, you can try it now. Press q to end.\n')
+
+
+FOUND = os.path.join(HERE, 'watch_settings.txt')         # what test2 found out: way to send pictures (command E1 in hw/main.c) and the turn of the motion sensor (E5)
+
+
+def settings(**new):
+    try:
+        have = json.load(open(FOUND))
+    except (OSError, ValueError):
+        have = {}
+    if new:
+        have.update(new); json.dump(have, open(FOUND, 'w')); own(FOUND)
+    return have
+
+
+def use(p, have):
+    """tell the watch what was found out"""
+    p.write(bytes([0xe1, have.get('speed', 0) & 3, 0xe5, *(m & 255 for m in have.get('turn', (0, 0, 0)))])); return p.read(1, 5)
+
+
+def millis(t):
+    return t * 1000 / 32768
+
+
+def box(p, x0, y0, x1, y1, c):
+    p.write(b'\xfc' + struct.pack('>BHBHH', max(0, x0), max(0, y0), min(239, x1), min(283, y1), c))
+    if p.read(1, 10) != b'K':
+        raise Fail('The watch does not draw.')
+
+
+def bus(p, which, addr, reg=0, n=0):
+    """asks a chip on a bus: 0 touch, 1 motion sensor by the block of the chip as stock does, 2 by hand, 3 by hand with swapped lines"""
+    p.write(bytes([0xfd, which, addr, reg, n])); r = p.read(5 + n, 5)
+    if len(r) != 5 + n:
+        raise Fail('bus: no answer')
+    return r[0], millis(int.from_bytes(r[1:5], 'big')), r[5:]
+
+
+def line(p, pin, pull):
+    """level of a pin with no pull (0), pull up (1), pull down (2). Pin 255: supply of the camera on or off"""
+    p.write(bytes([0xfe, pin, pull])); r = p.read(1, 5)
+    if not r:
+        raise Fail('pin: no answer')
+    return r[0]
+
+
+def counts(p):
+    p.write(b'\xe3\x00'); return [p.u32('counting', 15) for _ in range(9)]
+
+
+def drawing(p, note, ask):
+    print('\n1. SPEED. The watch fills with three striped areas ...', flush=True)
+    box(p, 0, 0, 239, 283, 0); ms = []
+    for k in range(4):
+        p.write(bytes([0xe0, k])); t, ok = p.u32('speed', 20), p.u32('speed', 5); ms.append(millis(t)); note(f'   speed {k}: {ms[k]:.1f} ms, state {ok}')
+    print('   One third of the screen took %.0f ms the old way, %.0f and %.0f ms the new ways. 6 x 6 points take %.2f ms.' % (*ms[:3], ms[3] / 100))
+    while True:
+        a = ask('   Which areas have clean stripes in blue and orange, without noise? 1 top, 2 middle, 3 bottom. For example 123:')
+        clean = [int(c) for c in a if c in '123']
+        if clean or a[:1] in ('0', 'n'):
+            break
+    best = min(clean or [1], key=lambda i: ms[i - 1]); mode = {1: 0, 2: 1, 3: 3}[best]
+    use(p, settings(speed=mode)); note(f'   chosen: {mode}')
+
+    print('\n2. DRAWING. Opening the notes on the watch ...', flush=True)
+    for c in (b'\xe4\x01\xf7\x00', b'\xe3\x01\xf1', bytes([0xf0, 180, 180]), bytes([0xf0, 200, 90])):       # no finger, then: clock, menu, tools, notes
+        p.write(c); time.sleep(1.5)
+    *_, loops, all_, show, shows, draw = counts(p)
+    t = f'a full picture takes {millis(draw):.0f} ms to draw and {millis(show):.0f} ms to send'; print('   For the report: ' + t); note('   ' + t)
+    p.write(b'\xe4\x00\xe3\x01'); ask('   Draw on the watch with your finger: slow lines, fast lines, circles. As long as you like, then press Enter here:')
+    points, places, down, gap, loops, all_, show, shows, draw = counts(p)
+    t = (f'{points} touch points at {places} places, {points * 32768 / down if down else 0:.0f} points a second while the finger was down, longest pause {millis(gap):.0f} ms, '
+         f'{loops * 32768 / max(1, all_):.0f} rounds a second, {shows} pictures, the longest took {millis(show):.0f} ms')
+    print('   ' + t); note('   drawing: ' + t)
+    ask('   Does the line follow your finger? y or n:')
+
+
+def crosses(p, note, ask):
+    print('\n4. TOUCH. A white cross comes on the watch, five times. Put your finger on it and leave it there until the next line comes.')
+    for name, wx, wy in (('top left', 40, 50), ('top right', 200, 50), ('bottom left', 40, 234), ('bottom right', 200, 234), ('middle', 120, 142)):
+        box(p, 0, 0, 239, 283, 0); box(p, wx - 24, wy - 1, wx + 24, wy + 1, 0xffff); box(p, wx - 1, wy - 24, wx + 1, wy + 24, 0xffff)
+        print(f'   Cross {name}', end=' ', flush=True); end, got, took, hit, still = time.time() + 20, [], 0, None, 0
+        while time.time() < end and not hit:
+            ok, took, d = bus(p, 0, 0x15, 0, 9)
+            if ok and d[2] & 15:
+                got.append(((d[3] & 15) << 8 | d[4], (d[5] & 15) << 8 | d[6], d.hex())); still += 1
+                if still >= 8 and all(max(v[i] for v in got[-8:]) - min(v[i] for v in got[-8:]) <= 4 for i in (0, 1)):
+                    hit = got[-1]
+            else:
+                still = 0
+            time.sleep(0.02)
+        if hit:
+            x, y = hit[:2]; box(p, x - 4, y - 4, x + 4, y + 4, 0xf800); t = f'x={x} y={y}, wanted x={wx} y={wy}, ' + ('good' if abs(x - wx) < 35 and abs(y - wy) < 35 else 'FAR AWAY')
+        else:
+            t = 'the finger moved all the time' if got else 'no finger seen'
+        print(t); note(f'   cross {name}: {t}. One question takes {took:.1f} ms. First {[g[2] for g in got[:3]]} last {[g[2] for g in got[-3:]]}')
+        end = time.time() + 6
+        while hit and time.time() < end and bus(p, 0, 0x15, 2, 1)[2][0] & 15:
+            time.sleep(0.03)
+    ask('   Did the red dots appear under your finger? y or n:')
+
+
+def turn(flat, up, right):
+    """how the sensor sits on the board, from three positions. At rest the value towards the sky is +1000. None if it does not fit"""
+    out = []
+    for v, sign in ((right, -1), (up, -1), (flat, 1)):                                 # right, down, out of the glass
+        i = max(range(3), key=lambda k: abs(v[k]))
+        if not 700 < abs(v[i]) < 1300 or sum(abs(x) for x in v) - abs(v[i]) > 800:
+            return None
+        out.append((i + 1) * (sign if v[i] > 0 else -sign))
+    return out if sorted(map(abs, out)) == [1, 2, 3] else None
+
+
+def dice(p, info, note, ask):
+    m = info['motion']; p.write(b'\xe5\0\0\0'); way = (p.read(1, 5) or b'?')[0]; print('\n3. MOTION SENSOR AND DICE.')
+    note(f'   motion sensor: number {m:x}, way {way}')
+    if m >= 0x100:
+        print('   ' + ('Nobody answers.' if m == 0xFFFFFFFF else f'It answers with the unknown number {m & 255:02x}.')); search(p, note); return
+    print(f'   Found: number {m:02x}, way {way}.'); got = []
+    for how in ('Lay the watch flat on the table, glass up', 'Hold it upright in front of you, with the 12 at the top', 'Turn it a quarter to the right, so that the 12 points to the right'):
+        ask(f'   {how}. Then press Enter:'); v = [a for a in (accel(p) for _ in range(5)) if a]
+        got.append([sum(a[i] for a in v) // len(v) for i in range(3)] if v else [0, 0, 0]); print('   measured', got[-1]); note(f'   thousandths of g: {got[-1]}')
+    t = turn(*got)
+    if t:
+        use(p, settings(turn=t)); note(f'   for a23.c: motion_map[3] = {{{t[0]}, {t[1]}, {t[2]}}}')
+    else:
+        print('   These values do not fit together, so the dice may fly the wrong way.'); note('   the three positions do not fit together')
+    for c in (b'\xe4\x01\xf7\x00\xf1', bytes([0xf0, 120, 210])):                       # from the notes: tools, dice
+        p.write(c); time.sleep(1.5)
+    p.write(b'\xe4\x00\xe3\x01'); ask('   The watch shows the dice (if not: button, Werkzeug, dice). Shake it! Do the dice fly with it? y or n:')
+    *_, loops, all_, show, shows, draw = counts(p); note(f'   dice: {shows * 32768 / max(1, all_):.0f} pictures a second, drawing at most {millis(draw):.0f} ms, sending at most {millis(show):.0f} ms')
+
+
+def search(p, note):
+    print('   Looking for the reason. Nothing to do, this takes some seconds ...', flush=True)
+    def levels(when):
+        r = {pin: [line(p, pin, h) for h in (0, 1, 2)] for pin in (43, 44)}
+        note(f'   lines {when}: clock 43 free/up/down {r[43]}, data 44 {r[44]}'); return r
+    note('   pins ' + ' '.join(f'{a & 0xfff:03x}={look(p, 0xA0020000 + a):08x}' for a in (0x10, 0x110, 0x310, 0x410, 0x510, 0x910, 0xC50)))
+    found = []
+    def scan(when):
+        for w in (1, 2, 3):
+            f = [a for a in range(8, 120) if bus(p, w, a)[0]]; note(f'   {when}, way {w}: ' + (' '.join(f'{a:02x}' for a in f) or 'nobody')); found.extend((when, w, a) for a in f if len(f) < 20)
+        r = [bus(p, w, 0x12, 0, 1) for w in (1, 2, 3)]; note(f'   {when}, number of the sensor: {[(ok, d.hex()) for ok, _, d in r]}')
+    a = levels('at rest'); scan('at rest')
+    line(p, 255, 1); time.sleep(0.05)
+    try:
+        b = levels('with camera supply'); scan('with camera supply')
+    finally:
+        line(p, 255, 0)
+    if found:
+        t = 'Somebody answers: ' + ', '.join(f'address {x:02x} ({when}, way {w})' for when, w, x in found[:6])
+    elif not (a[43][1] and a[44][1]):
+        t = 'A line is held low' + (', but not when the camera has power. So the camera without power blocks the sensor.' if b[43][1] and b[44][1] else '.')
+    else:
+        t = 'Both lines are free, but nobody answers.'
+    print('   ' + t); note('   motion: ' + t)
+
+
+SD_ERRORS = ('fine', 'the memory card block does not answer', 'no chip answers', 'no SD card', 'stays busy', 'no answer', 'answer damaged', 'reports an error', 'data too late', 'data damaged', 'behind the end')
+
+
+def rest(p, note, ask):
+    print('\n5. MOTOR. It should buzz for one second.')
+    m0 = report(p)['mv']; p.write(b'\xf6\x01'); time.sleep(1.1); m1, v = report(p)['mv'], look(p, 0xA07001B0) & 0xffff; p.write(b'\xf6\x00')
+    note(f'   motor: register while on {v:04x}, battery {m0} mV before, {m1} mV during'); ask('   Did it buzz? y or n:')
+    print('\n6. TORCH. Look at all sides of the watch. A small light should be on for one second.'); time.sleep(1.5)
+    p.write(b'\xf6\x02'); time.sleep(1.1); p.write(b'\xf6\x00'); ask('   Did you see a light, not the screen? y or n, and where:')
+    print('\n7. STORAGE AND CLOCK. Only reading, nothing to do ...', flush=True)
+    p.write(b'\xfa' + struct.pack('>I', 0)); e, blocks, supply = [p.u32('storage', 20) for _ in range(3)]
+    t = SD_ERRORS[e] if e < len(SD_ERRORS) else f'error {e}'; note(f'   storage: {e} ({t}), {blocks} blocks, supply {supply:04x}')
+    if not e:
+        d = p.read(512, 20); note('   block 0: ' + d.hex()); t = f'{blocks * 512 / 1e9:.2f} GB'
+    print('   Storage chip: ' + t)
+    p.write(b'\xfb'); e, s = p.u32('clock', 10), p.u32('clock', 5)
+    here = time.time() + time.localtime().tm_gmtoff - 946684800
+    t = f'{time.strftime("%d %b %Y %H:%M:%S", time.gmtime(s + 946684800))}, {s - here:+.0f} seconds against the PC' if not e else ('was without power and must be set' if e == 2 else f'error {e}')
+    print('   Clock: ' + t); note('   clock: ' + t)
+
+
+def second(p, info):
+    """what was open after the first run, the drawing first"""
+    path, note, ask = notebook(info)
+    print('\nSECOND TEST. Everything is written to ' + path + '\nCtrl+C ends the test.')
+    note('   power chip ' + ' '.join(f'{a >> 12 & 0xff:02x}{a & 0xfff:03x}={look(p, a) & 0xffff:04x}' for a in POWER))
+    drawing(p, note, ask)
+    if ask('\nThe important part is done. The rest takes about 3 minutes and begins with the dice. Go on? y or n:')[:1] != 'n':
+        dice(p, info, note, ask)
+        if info['touch'] == 0xFFFFFFFF:
+            print('\n4. TOUCH. The touch chip does not answer, so this part is skipped.')
+        else:
+            crosses(p, note, ask)
+        rest(p, note, ask)
+    ask('\nAnything else you noticed:')
+    print('\nDone, thank you. The report is in ' + path + '\nThe watch keeps running as long as the cable is in, so you can go on drawing.')
+
+
+def sound(p, info):
+    """three tones as the old software plays them, then three with the amplifier alone"""
+    path, note, ask = notebook(info)
+    print('\nSOUND TEST. Everything is written to ' + path + '\nLay the watch on the table, half a metre from your ear, not closer: the third tone is stronger than any alarm will be.\n'
+          'With a tuner app on your phone you can also write down the pitch, for example: y 1000')
+    try:
+        note(f'   front end answers {look(p, 0x82CD0210):x}')
+    except Fail:
+        note('   front end: no answer'); raise Fail('The watch stopped at the first look at its sound part: that part has no clock. This is a useful result. ' + AGAIN)
+    faults = []
+    for way, name in enumerate(('converter and amplifier, the way of the old software', 'the amplifier alone, it buzzes')):
+        heard = 0; print(f'\nWay {way + 1}: {name}.')
+        for n in (1, 2, 3):
+            input(f'   Press Enter, then listen to tone {n} of 3 ({("soft", "loud", "stronger, only in this test")[n - 1]}, {750 + 250 * n} Hz) ')
+            p.write(bytes([0xE8, way * 3 + n])); k = p.read(1, 10); r = p.read(10 * k[0], 10) if k else b''
+            if not k or len(r) != 10 * k[0]:
+                note(f'   way {way + 1} tone {n}: no answer'); raise Fail('The watch stopped answering during the tone. This is written down. ' + AGAIN)
+            regs = [struct.unpack_from('>I3H', r, i * 10) for i in range(k[0])]; during = {a: d for a, _, d, _ in regs}
+            note(f'   way {way + 1} tone {n}, before>during>after: ' + ' '.join(f'{a:08x}={b:04x}>{d:04x}>{c:04x}' for a, b, d, c in regs))
+            heard += ask('   Did you hear it? y or n:')[:1] in ('y', 'j')
+        new = [t for bad, t in ((not during[0xA0700D00] & 1, 'the amplifier did not switch on'), (way == 0 and not during[0x82CD0210] & 1, 'the front end forgets its settings, it has no clock'),
+                                (way == 0 and during[0xA0720080] & 0x70 != 0x70, 'the converter did not switch on')) if bad]
+        faults += new; note(f'   way {way + 1}: heard {heard} of 3, registers: ' + ('; '.join(new) or 'as they should be'))
+        if heard:
+            break
+    ask('Was it clean? Or did it click, hum or buzz? A few words:')
+    print('\n' + ('Nothing heard in both ways. The watch can play sound with the old software, so our program is wrong, not the watch.' if not heard else
+                  'The speaker and its amplifier work. Our first way does not yet: the fault lies before the amplifier.' if way else
+                  'YES, the watch has sound with our program.' + ('' if heard == 3 else ' But not every tone was heard, so the alarm may need a louder step.')) +
+          (' The registers say: ' + '; '.join(faults) + '.' if faults else '') + '\nPlease send the report: ' + path + '\nTo end: unplug the cable.')
+
+
+LEVELS = [(1, 1000), (0, 1000), (0, 500), (0, 250), (0, 120), (0, 50), (0, 20), (0, 10), (0, 5), (0, 2)]      # step of the current (4 mA more each), promille of the time
+
+
+def light(p, info):
+    """darker and darker, until the clock cannot be read any more. The answer is the number LIGHT_LOW for hw/a23.c"""
+    path, note, ask = notebook(info); last = None
+    print('\nHOW DARK CAN IT GET? Go to a dark room if you can and wait a minute, until your eyes are used to it.')
+    try:
+        for i, (step, much) in enumerate(LEVELS):
+            p.write(b'\xea' + struct.pack('>BH', step, much))
+            if p.read(1, 5) != b'K':
+                raise Fail('This watch.bin does not know the light test. Build it again: hw/build.sh')
+            mA = (step + 1) * 4 * 2 * much / 1000                                       # both channels together, as the registers say, not measured
+            if ask(f'   level {i + 1} of {len(LEVELS)}, about {mA:.2g} mA. Can you still read the clock? y or n:')[:1] == 'n':
+                break
+            last = step, much
+        if last:
+            p.write(b'\xea' + struct.pack('>BH', *last)); p.read(1, 5)
+            ask('   This is the darkest one that you could read. Does it flicker, or is one side darker? y or n, and where:')
+            note(f'   for a23.c: light_by({last[0]}, {last[1]})' + (f', so LIGHT_LOW {last[1]}' if last[0] == 0 else ''))
+            print(f'Written to {path}: step {last[0]}, {last[1]} of 1000.')
+    finally:
+        p.write(b'\xea\xff\x00\x00'); p.read(1, 5)
+
+
+def main():
+    a, opt, cmd = sys.argv[1:], {'port': None, 'wait': 120.0, 'plan': 'a'}, []
+    while a:
+        w = a.pop(0)
+        if w.startswith('--') and w[2:] in opt and a:
+            opt[w[2:]] = type(opt[w[2:]] or '')(a.pop(0))
+        else:
+            cmd.append(w)
+    if not cmd or cmd[0] not in ('check', 'start', 'test', 'test2', 'sound', 'light'):
+        print(__doc__)
+        return 1
+    end = time.time() + opt['wait']
+    while True:                                                                     # the first contact often breaks off after a moment
+        p, opt['wait'] = connect(opt), max(5, end - time.time())
+        try:
+            code = chip(p)
+            if code == 0x6261:                                                      # registers only, nothing here touches the flash
+                w16(p, 0xA0030000, 0x2200)                                          # watchdog off, or the watch restarts
+                w16(p, 0xA0700A80, r16(p, 0xA0700A80) & ~0x10 | 8)                  # stay in this mode, switch off when too hot
+                w16(p, 0xA0700A28, r16(p, 0xA0700A28) & 0x7FFF | 0x4000)
+            break
+        except (OSError, Fail) as e:
+            os.close(p.fd)
+            if opt['port'] or time.time() > end:
+                raise
+            print(f'The contact broke off ({e}). Leave the cable in: switch the watch on, then off again.', flush=True); time.sleep(0.5)
+    if cmd[0] == 'check':
+        if code == 0x6261:
+            print('Good news: this is the chip we hoped for. Next step: run  sudo ./owl test\n' + AGAIN)
+        else:
+            print('This tool can only start watches with the MT6261. Send me the number above.')
+        return 0
+    if code != 0x6261:
+        raise Fail('Stopped, because this image is made only for the MT6261.')
+    load = lambda n: open(os.path.join(HERE, 'bin', n), 'rb').read()
+    print('Starting our loader ...')
+    run_code(p, load('loader1.bin' if opt['plan'] == 'a' else 'loader2.bin'), 0x70008000)
+    try:
+        magic, ok = p.u32('our loader', 10), p.u32('memory test', 6)
+    except Fail:
+        raise Fail(f'Our loader does not answer. Please try the other way:  sudo ./owl {cmd[0]} --plan b\n' + AGAIN)
+    if magic != 0x4F574C31 or not ok:
+        raise Fail(f'The memory of the chip did not start. Please try the other way:  sudo ./owl {cmd[0]} --plan b\n' + AGAIN)
+    print(f'Memory test passed (way {ok}). Sending Owl Watch ...')
+    send(p, 0x20000, load('watch.bin'))
+    if os.path.exists(os.path.join(HERE, 'bin', 'inhalt.bin')):
+        print('Sending the questions and contacts (inhalt.bin) ...')
+        send(p, 0x300000, load('inhalt.bin'))
+    p.write(b'J' + struct.pack('>I', 0x20000))
+    if p.read(1) != b'K' or p.u32('Owl Watch', 25) != 0x4F574C32:
+        raise Fail('Owl Watch does not answer. ' + AGAIN)
+    keys = p.u32('keyboard')
+    touch, motion, mv = p.u32('touch'), p.u32('motion sensor'), p.u32('battery')
+    no = 0xFFFFFFFF
+    print('Questions:      ' + ('from inhalt.bin' if p.u32('content') else 'the ones built into the program, inhalt.bin is missing or damaged'))
+    print(f'Touch chip:     {"no answer" if touch == no else f"0x{touch:02x}" + (" = CST816D" if touch == 0xb6 else "")}')
+    print(f'Motion sensor:  {"no answer" if motion == no else f"0x{motion:02x}" if motion < 0x100 else f"answers with the unknown number 0x{motion & 255:02x}"}')
+    print(f'Battery:        {mv / 1000:.2f} V. It is not charged while Owl Watch runs.')
+    if 2500 < mv < 3500:
+        print('The battery is almost empty. If the watch goes off: that is why. Charge it first with the old software.')
+    if mv > 4300:
+        print('CAREFUL: this is more than a full battery should have. Unplug the watch now if it is warm or thick.')
+    local = int(time.time() + time.localtime().tm_gmtoff) - 946684800
+    if not 8 <= local % 86400 // 3600 < 20:
+        local = local - local % 86400 + 10 * 3600
+        print('It is night, so the sleep mode would block everything. For this test the watch gets the time 10:00.')
+    p.write(struct.pack('>I', local))
+    if not keys:
+        print('Running. The keyboard is not possible with this chip version, so it only shows the clock.')
+        return 0
+    use(p, settings())
+    if cmd[0] == 'sound':
+        sound(p, {'battery_mV': mv, 'memory': ok}); return 0
+    if cmd[0] in ('test', 'test2', 'light'):
+        try:
+            {'test': guided, 'test2': second, 'light': light}[cmd[0]](p, {'touch': touch, 'motion': motion, 'battery_mV': mv, 'memory': ok})
+        except KeyboardInterrupt:
+            print('\nTest stopped. What was measured is in hw_report.txt.')
+        finally:
+            p.write(b'\xf6\x00\xe4\x00\xf7\x00'); time.sleep(0.5); termios.tcflush(p.fd, termios.TCIFLUSH)      # motor off, normal picture
+    if cmd[0] != 'test2':
+        remote(p)
+    print('\nTo end: unplug the cable. The watch goes off or starts the old software. If neither happens, hold its button for 20 seconds.')
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except Fail as e:
+        print(f'\n{e}')
+        sys.exit(2)
+    except (OSError, termios.error) as e:
+        print(f'\nThe connection to the watch is gone ({e}). ' + AGAIN)
+        sys.exit(2)
+    except KeyboardInterrupt:
+        print('\nStopped. ' + AGAIN)
+        sys.exit(130)

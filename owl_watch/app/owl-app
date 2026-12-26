@@ -1,0 +1,7 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Opens the window of the app for the watch. For tests: owl-app --test SOFTWARE_PORT,STORAGE_PORT PROJECT_FOLDER uses pretend watches and never asks for a password"""
+import os, sys
+sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from window import App
+a = sys.argv[1:]; sys.exit(App({'ports': a[1], 'project': os.path.abspath(a[2])} if len(a) == 3 and a[0] == '--test' else None).run([]))

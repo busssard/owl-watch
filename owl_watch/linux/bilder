@@ -1,0 +1,856 @@
+#!/usr/bin/env python3
+"""Reads the pictures of the old software from the storage chip of the watch. It can only read, nothing in the watch is changed.
+
+  sudo ./bilder liste            shows the folders with their sizes and the free space. The complete list goes to liste.txt
+  sudo ./bilder hole             copies the folders with pictures, clock faces and themes
+  sudo ./bilder hole FOLDER      copies only this folder, for example  JH_Y36T47/WatchFace
+  sudo ./bilder hole --alles     copies everything that is used, as a backup of the chip with a list of check sums
+  ./bilder png                   turns what was copied into PNG files and one overview picture (no watch needed, needs Pillow)
+
+Everything goes to backup/speicher, which is private and never belongs into the project: the pictures belong to the maker of the watch.
+You can stop with Ctrl+C at any time. The same command goes on where it stopped, what is there already is not read again.
+After "liste" leave the cable in: "hole" then starts at once, without switching the watch off again.
+
+Options: --port /dev/ttyUSB0, --wait 600, --plan b (other start sequence), --langsam (only the way of reading that is known to work),
+         --ordner FOLDER (another place for the copy), --image FILE (reads a copy of the chip instead of the watch)"""
+import glob, hashlib, json, os, random, re, select, shutil, struct, sys, time, zlib
+sys.dont_write_bytecode = True
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+_l = SourceFileLoader('owl', os.path.join(HERE, 'owl'))
+owl = module_from_spec(spec_from_loader('owl', _l)); _l.exec_module(owl)
+Fail = owl.Fail
+PIECE, REQUEST = 128, 2048                                                  # blocks in one piece (sdload.c), blocks in one question
+PICTURES = {'png', 'gif', 'jpg', 'jpeg', 'bmp', 'abm', 'ab2', 'pbm', 'wbmp', 'webp', '9sl', 'svg', 'ico', 'tga'}
+SOUNDS = {'mp3', 'wav', 'amr', 'awb', 'aac', 'mid', 'midi', 'imy', 'ogg', 'wma', 'm4a', 'ape', 'flac', 'avi', 'mp4', '3gp', '3g2', 'mjpg', 'rmvb', 'flv', 'lrc', 'app', 'vxp', 'mre', 'pcm', 'dic', 'log'}
+PLACES = re.compile(r'watch|dial|clock|face|theme|sticker|wallpaper|picture|image|icon|photo|animal|habit|jh_wg|skin|anim', re.I)
+PRIVATE = {'photos', 'photo', 'dcim', 'videos', 'video', 'audio', 'recorder', 'my music'}                 # what the family made, not the vendor. --alles takes it too
+END = ('To end: unplug the cable, the watch then restarts with its old software. If it stays dark, switch it on with its button. If it does not react,\n'
+       'hold the button for about 20 seconds.')
+
+
+def own(path):
+    try:
+        owl.own(path)
+    except OSError:
+        pass
+
+
+def folder(path):
+    if not os.path.isdir(path):
+        folder(os.path.dirname(path)); os.mkdir(path); own(path)
+
+
+def size(n):
+    return f'{n / 1e6:.1f} MB' if n >= 1e6 else f'{n / 1e3:.0f} KB' if n >= 1000 else f'{n} bytes'
+
+
+# ---------- the watch
+class Gone(Exception):
+    """the contact is lost, the work goes on after a new one"""
+
+
+class Other(Exception):
+    """not the program that we need"""
+
+
+class Watch:
+    PROGRAM, VERSION, OLDER = 'sdload.bin', 1, None
+
+    def __init__(self, opt, log):
+        self.opt, self.log, self.p, self.quick, self.speed, self.slowed = opt, log, None, 0, 4, 0
+
+    def take(self, n, first=20.0, gap=3.0):
+        """n bytes. Waits long for the first one and then only as long as something comes"""
+        out, end = bytearray(), time.time() + first
+        while len(out) < n:
+            if not select.select([self.p.fd], [], [], max(0, end - time.time()))[0]:
+                break
+            got = os.read(self.p.fd, n - len(out))
+            if not got:
+                raise Gone('the watch has disconnected')
+            out += got; end = time.time() + gap
+        return bytes(out)
+
+    def frame(self, cmd, a=0, b=0):
+        f = b'OWLS' + struct.pack('>III', ord(cmd), a, b)
+        return f + struct.pack('>I', zlib.crc32(f))
+
+    def calm(self, quiet=0.4, most=15):
+        """throws away what still comes"""
+        end, n = time.time() + most, 0
+        while time.time() < end:
+            k = len(self.take(65536, quiet, quiet)); n += k
+            if not k:
+                break
+        return n
+
+    def ping(self, wait=1.5):
+        """is our reader running? The bytes of the question are all below 0x80, so that they mean nothing to the factory loader or to Owl Watch"""
+        while True:
+            token = random.getrandbits(31) & 0x7F7F7F7F; f = self.frame('I', 0, token)
+            if max(f) < 0x80:
+                break
+        self.p.write(f); r = self.take(28, wait, 0.3)
+        w = struct.unpack('>7I', r) if len(r) == 28 else (0,) * 7
+        return w if w[0] == 0x4F574C52 and w[1] == token and zlib.crc32(r[:24]) == w[6] else None
+
+    def ask(self, cmd, a, b, n, first=20.0):
+        """n numbers as the answer. After an error the question is asked again"""
+        for tries in range(4):
+            self.p.write(self.frame(cmd, a, b)); r = self.take(8 + 4 * n, first)
+            if len(r) == 8 + 4 * n and r[:4] == b'OWLR' and zlib.crc32(r[:-4]) == struct.unpack('>I', r[-4:])[0]:
+                return struct.unpack(f'>{n}I', r[4:-4])
+            self.log(f'no good answer to {cmd}: {len(r)} bytes {r[:16].hex()}'); self.calm()
+        raise Gone('the watch does not answer any more')
+
+    def close(self):
+        if self.p:
+            try:
+                os.close(self.p.fd)
+            except OSError:
+                pass
+        self.p = None
+
+    def running(self):
+        """our reader may still run from the last command"""
+        for path in [self.opt['port']] if self.opt['port'] else glob.glob('/dev/ttyUSB*') + glob.glob('/dev/ttyACM*'):
+            try:
+                if not self.opt['port'] and not owl.is_brom(path):
+                    continue
+                self.p = owl.Port(path); old = self.calm(0.15)       # short, because the factory loader waits only a few seconds
+                w = self.ping(0.4) or old and (self.calm(), self.ping())[1]
+                if w and w[2] == self.OLDER: self.small = True
+                elif w and w[2] != self.VERSION:
+                    raise Other('Another program of ours is still running in the watch. Pull the cable, switch the watch on, and start again.')
+                if w:
+                    print('The reader is still running in the watch, so it goes on at once.', flush=True); return True
+            except (OSError, Gone, Fail, owl.termios.error) as e:
+                self.log(f'{path}: {e}')
+            self.close()
+        return False
+
+    def load(self):
+        self.p = owl.connect(self.opt)
+        try:
+            code = owl.chip(self.p)
+            if code == 0x6261:                                              # as in owl: watchdog off, stay in this mode, switch off when too hot
+                owl.w16(self.p, 0xA0030000, 0x2200)
+                owl.w16(self.p, 0xA0700A80, owl.r16(self.p, 0xA0700A80) & ~0x10 | 8)
+                owl.w16(self.p, 0xA0700A28, owl.r16(self.p, 0xA0700A28) & 0x7FFF | 0x4000)
+                get = lambda n: open(os.path.join(os.environ.get('SD_BIN') if n == self.PROGRAM and 'SD_BIN' in os.environ else os.path.join(HERE, 'bin'), n), 'rb').read()
+                owl.run_code(self.p, get('loader1.bin' if self.opt['plan'] == 'a' else 'loader2.bin'), 0x70008000)
+                magic, ok = self.p.u32('our loader', 10), self.p.u32('memory test', 6)
+                if magic != 0x4F574C31 or not ok:
+                    raise Fail('the memory of the chip did not start. If this comes again and again, try  --plan b')
+                print('Sending the reader ...')
+                owl.send(self.p, 0x20000, get(self.PROGRAM)); self.p.write(b'J' + struct.pack('>I', 0x20000))
+                if self.p.read(1) != b'K':
+                    raise Fail('the reader did not start')
+        except (Fail, OSError, owl.termios.error) as e:                      # the first contact often breaks off after a moment
+            raise Gone(str(e))
+        if code != 0x6261:
+            raise Fail('Stopped, this is not an MT6261.')
+
+    def start(self):
+        """contact, reader, storage chip. Afterwards self.blocks and self.name are known"""
+        self.close()
+        if not self.running():
+            self.load()
+        w = self.ping() or self.ping()
+        if not w:
+            raise Gone('the reader does not answer')
+        self.log(f'reader version {w[2]}, own sending {w[3]}')
+        self.open(); self.way()
+
+    def open(self):
+        for _ in range(3):
+            r = self.ask('O', 0, 0, 14); self.log('storage chip ' + ' '.join(f'{x:x}' for x in r))
+            if not r[0]:
+                break
+        if r[0]:
+            why = owl.SD_ERRORS[r[0]] if r[0] < len(owl.SD_ERRORS) else f'error {r[0]}'
+            raise Fail(f'The storage chip does not start: {why}. Nothing was changed.\n' + END)
+        self.blocks, cid = r[1], struct.pack('>4I', *r[6:10]); self.name = cid.hex()[:30]                  # without the check sum at the end
+
+    def way(self):
+        """compares the ways to read with the slow one that worked on the real watch. A way counts only if it gives the same data twice"""
+        at, n = min(496, self.blocks - PIECE), PIECE; self.quick, self.speed = 0, 4
+        e, want, t = self.ask('T', at, n, 3, 90); self.log(f'way 4 0: result {e}, {t / 32.768:.1f} ms')
+        if self.opt['langsam'] or e:
+            return
+        for div, quick in ((1, 1), (2, 1), (4, 1), (1, 0), (2, 0)):
+            self.ask('D', div, 0, 1); r = [self.ask('T', at, n | quick << 16, 3, 90) for _ in range(2)]
+            self.log(f'way {div} {quick}: ' + ', '.join(f'result {e}, {"same" if s == want else "OTHER"} data, {t / 32.768:.1f} ms' for e, s, t in r))
+            if all(e == 0 and s == want for e, s, t in r):
+                self.quick, self.speed = quick, div; break
+            self.open()
+        self.ask('D', self.speed, 0, 1)
+        print(f'Storage chip: {self.blocks * 512 / 1e6:.0f} MB. Reading {"many blocks" if self.quick else "one block"} at a time with {23.6 / self.speed:.0f} MHz.', flush=True)
+
+    def read(self, lba, n, quick=None):
+        """yields (lba, data, damaged blocks). What is missing at the end was lost on the way"""
+        self.p.write(self.frame('R', lba, n | (self.quick if quick is None else quick) << 16)); again = 0
+        while n:
+            k = min(n, PIECE); r = self.take(36 + 512 * k, 90)
+            if len(r) != 36 + 512 * k or r[:4] != b'OWLB':
+                self.log(f'piece {lba}: {len(r)} of {36 + 512 * k} bytes, {r[:8].hex()}'); self.calm()
+                if not self.ping() and not self.ping():
+                    raise Gone('the watch does not answer any more')
+                return
+            _, at, last, took, *bad = struct.unpack('>8I', r[:32])
+            if at != lba or zlib.crc32(r[:-4]) != struct.unpack('>I', r[-4:])[0]:
+                self.log(f'piece {lba}: the check sum is wrong')
+            else:
+                if last:
+                    self.log(f'piece {lba}: last error {last & 255}{", quick way failed" if last >> 8 else ""}, damaged {[f"{b:x}" for b in bad]}, {took / 32.768:.0f} ms')
+                again += last >> 8 & 1
+                yield lba, r[32:-4], [lba + i for i in range(k) if bad[i >> 5] >> (i & 31) & 1]
+            lba += k; n -= k
+        self.slowed = self.slowed + again if again else max(0, self.slowed - 1)
+        if self.slowed > 4 and self.quick:                                   # the way is too quick for this chip
+            self.slowed = 0
+            if self.speed < 4:
+                self.speed *= 2; self.ask('D', self.speed, 0, 1)
+            else:
+                self.quick = 0
+            self.log(f'now way {self.speed} {self.quick}')
+
+
+class Image:
+    """a copy of the chip in a file, instead of the watch"""
+    def __init__(self, path):
+        self.f = open(path, 'rb'); self.blocks = os.path.getsize(path) // 512; self.name = 'image'
+
+    def start(self): pass
+    def close(self): pass
+    def open(self): pass
+    def ask(self, *a): return (0,)
+
+    def read(self, lba, n, quick=None):
+        self.f.seek(lba * 512); yield lba, self.f.read(n * 512).ljust(n * 512, b'\0'), []
+
+
+# ---------- the copy on the PC: one large file with holes, and which blocks are in it (0 not read, 1 right, 2 damaged)
+class Copy:
+    def __init__(self, base, watch):
+        self.base, self.watch, self.saved, self.state = base, watch, 0, {}
+        self.fresh = set(); folder(base)
+
+    def begin(self):
+        """after the first contact. Another chip gets its own folder"""
+        self.state = {}
+        for i in range(1, 100):
+            b = self.base if i == 1 else f'{self.base}_{i}'
+            try:
+                self.state = json.load(open(b + '/chip.json'))
+            except (OSError, ValueError):
+                self.state = {}
+            if self.state.get('chip', self.watch.name) == self.watch.name:
+                break
+        if b != self.base:
+            print(f'This is another watch than last time, so its copy goes to {b}')
+        self.base = b; folder(b); n = self.watch.blocks
+        for name in ('chip.img', 'chip.map'):
+            if not os.path.exists(f'{b}/{name}'):
+                open(f'{b}/{name}', 'wb').close(); own(f'{b}/{name}')
+        self.img = open(b + '/chip.img', 'r+b'); self.img.truncate(n * 512)
+        m = open(b + '/chip.map', 'rb').read(); self.map = bytearray(m.replace(b'\2', b'\0') if len(m) == n else bytes(n))       # damaged ones get a new chance
+        self.state['chip'] = self.watch.name; self.state.pop('damaged', None)
+
+    def save(self, sync=True):
+        self.img.flush()
+        if sync:
+            os.fsync(self.img.fileno())                                     # first the data, then the note that it is there
+        for name, data in (('chip.map', bytes(self.map)), ('chip.json', json.dumps(self.state, ensure_ascii=False).encode())):
+            t = f'{self.base}/{name}.neu'
+            with open(t, 'wb') as f:
+                f.write(data)
+            own(t); os.replace(t, f'{self.base}/{name}')
+        self.saved = time.time()
+
+    def get(self, lba, n):
+        self.img.seek(lba * 512); return self.img.read(n * 512)
+
+    def put(self, lba, data, bad):
+        bad = set(bad)
+        if bad:
+            for i in range(len(data) // 512):
+                if lba + i not in bad:
+                    self.put(lba + i, data[i * 512:i * 512 + 512], ())
+                else:
+                    self.map[lba + i] = 2
+            return
+        self.img.seek(lba * 512); self.img.write(data); self.map[lba:lba + len(data) // 512] = b'\1' * (len(data) // 512)
+
+    def fetch(self, runs, show=''):
+        """reads the blocks that are not here yet, in the order of the chip. runs: (first, number). Goes on after a broken contact"""
+        def rest(want):
+            out = []
+            for a, n in runs:
+                for m in re.finditer(want, self.map[a:a + n]):
+                    out.append((a + m.start(), m.end() - m.start()))
+            return out
+        runs = join(runs); missing = rest(rb'\x00+'); total = sum(n for _, n in missing); start = time.time(); seen, lost, tell = 0, 0, 0
+        began = [(time.time(), 0)]
+        while missing:
+            before = total - sum(n for _, n in missing)
+            try:
+                for a, n in missing:
+                    for o in range(0, n, REQUEST):
+                        for lba, data, bad in self.watch.read(a + o, min(REQUEST, n - o)):
+                            self.put(lba, data, bad); seen += len(data) // 512; now = time.time()
+                            if show and now - tell > 0.25:
+                                tell = now; began.append((now, seen)); began = began[-80:]
+                                (t0, s0), left = began[0], max(0, total - seen); rate = (seen - s0) * 512 / max(now - t0, 0.01)
+                                s = left * 512 / max(rate, 1)
+                                print(f'\r  {show}: {size(seen * 512)} of {size(total * 512)}, {rate / 1000:.0f} KB a second, still {int(s) // 60}:{int(s) % 60:02d} min   ', end='', flush=True)
+                            if now - self.saved > 5:
+                                self.save()
+            except (Gone, OSError, owl.termios.error) as e:
+                self.save(); self.watch.log(f'contact lost: {e}'); done = total - sum(n for _, n in rest(rb'\x00+'))
+                lost = 0 if done > before else lost + 1
+                if lost > 5:
+                    raise Fail('The contact breaks off again and again. What was read is safe. Try another cable or USB port, then start the same command again.')
+                print(f'\nThe contact broke off ({e}). What was read is safe, it goes on after a new contact.', flush=True)
+                self.again()
+            left = rest(rb'\x00+')
+            if len(left) == len(missing) and left == missing:
+                lost += 1
+                if lost > 5:
+                    raise Fail('Some blocks do not arrive whole. What was read is safe. Try another cable or USB port, then start the same command again.')
+            missing = left; seen = total - sum(n for _, n in missing)
+        damaged = [a + i for a, n in rest(rb'\x02+') for i in range(n)]
+        if show and total:
+            t = max(time.time() - start, 0.01); print(f'\r  {show}: {size(total * 512)} in {int(t) // 60}:{int(t) % 60:02d} min, {total * 512 / t / 1000:.0f} KB a second.' + ' ' * 40)
+        if damaged and not isinstance(self.watch, Image):
+            self.careful(damaged)
+        self.save()
+
+    def again(self):
+        """a contact, as often as needed"""
+        while True:
+            try:
+                self.watch.start()
+                if self.state.get('chip', self.watch.name) != self.watch.name:
+                    raise Fail('This is another watch. Please connect the first one again and start the same command again.')
+                return
+            except (Gone, OSError, owl.termios.error) as e:
+                print(f'\nThe contact broke off ({e}). Leave the cable in: switch the watch on, then off again.', flush=True); self.watch.log(f'start: {e}'); time.sleep(0.5)
+
+    def careful(self, damaged):
+        """damaged blocks once more, each alone, slowly and after a new start of the chip"""
+        known = set(self.state.get('damaged', ())); todo = [b for b in damaged if b not in known]; end = time.time() + 300
+        if todo:
+            print(f'  {len(todo)} damaged block{"s" * (len(todo) > 1)}, trying again slowly ...', flush=True)
+        for i, b in enumerate(todo):
+            try:
+                if i % 16 == 0:
+                    self.watch.open(); self.watch.ask('D', 16, 0, 1)
+                for _ in range(3):
+                    for lba, data, bad in self.watch.read(b, 1, 0):
+                        self.put(lba, data, bad)
+                    if self.map[b] == 1:
+                        break
+                else:
+                    known.add(b)
+            except (Gone, OSError, owl.termios.error) as e:
+                print(f'\nThe contact broke off ({e}).', flush=True); self.save(); self.again()
+            if time.time() > end:
+                print('  This takes too long, the rest of them is left out for now.'); break
+        self.state['damaged'] = sorted(known)
+        if todo:
+            print(f'  {sum(self.map[b] == 1 for b in todo)} of them could be read after all.'); self.watch.open()
+            if isinstance(self.watch, Watch):
+                self.watch.ask('D', self.watch.speed, 0, 1)
+
+
+def join(runs):
+    out = []
+    for a, n in sorted(r for r in runs if r[1] > 0):
+        if out and a <= out[-1][0] + out[-1][1]:
+            out[-1][1] = max(out[-1][1], a + n - out[-1][0])
+        else:
+            out.append([a, n])
+    return [tuple(r) for r in out]
+
+
+# ---------- the file system
+class Fat:
+    def __init__(self, copy):
+        self.c, self.warn = copy, []; total = copy.watch.blocks
+        self.reset([(0, 1)]); b = self.load(0, 1); self.at = 0
+        if not self.volume(b, total):
+            parts = [struct.unpack_from('<II', b, 446 + 16 * i + 8) + (b[446 + 16 * i + 4],) for i in range(4)] if b[510:512] == b'\x55\xaa' else []
+            parts = [(a, n, t) for a, n, t in parts if t and a and a < total]
+            if not parts:
+                raise Fail('Block 0 is neither a partition table nor a FAT file system. Nothing was changed. See log.txt.')
+            self.at = min(parts)[0]; self.reset([(self.at, 1)]); b = self.load(self.at, 1)
+            if not self.volume(b, total - self.at):
+                raise Fail(f'The partition at block {self.at} has no FAT file system. Nothing was changed. First bytes: {b[:64].hex()}')
+        head = [(0, self.at + self.data)]; self.reset(head); copy.fetch(head, 'table of contents')
+        f = bytearray(copy.get(self.at + self.res, self.spf))
+        for i in range(self.spf):                                           # damaged blocks of the first table from the second one
+            if copy.map[self.at + self.res + i] != 1:
+                two = self.at + self.res + self.spf + i; ok = self.nfat > 1 and copy.map[two] == 1
+                f[i * 512:i * 512 + 512] = copy.get(two, 1) if ok else bytes(512)
+                self.warn.append(f'block {i} of the first table is damaged, ' + ('taken from the second one' if ok else 'and there is no second one'))
+        self.fat = struct.unpack(f'<{len(f) // 2}H', f); self.files, self.folders = [], [()]; self.used = set()
+        self.tree((), [(self.at + self.res + self.nfat * self.spf, self.rootblocks)], 0)
+
+    def reset(self, runs):
+        """the table of contents is always read anew, because the watch may have changed it"""
+        for a, n in join(runs):
+            for i in range(a, a + n):
+                if i not in self.c.fresh:
+                    self.c.map[i] = 0; self.c.fresh.add(i)
+
+    def load(self, a, n):
+        self.c.fetch([(a, n)]); return self.c.get(a, n)
+
+    def volume(self, b, room):
+        bps, self.spc, self.res, self.nfat, root, small = struct.unpack_from('<HBHBHH', b, 11); self.spf, = struct.unpack_from('<H', b, 22); big, = struct.unpack_from('<I', b, 32)
+        self.total = small or big
+        if b[510:512] != b'\x55\xaa' or bps != 512 or not self.spc or self.spc & self.spc - 1 or self.nfat not in (1, 2) or not self.res or not self.spf or not root:
+            return False
+        self.rootblocks = (root + 15) // 16; self.data = self.res + self.nfat * self.spf + self.rootblocks
+        self.clusters = min((min(self.total, room) - self.data) // self.spc, self.spf * 256 - 2)
+        return 4085 <= self.clusters <= 65524
+
+    def lba(self, c):
+        return self.at + self.data + (c - 2) * self.spc
+
+    def chain(self, c, what):
+        out = []; seen = set()
+        while 2 <= c < self.clusters + 2 and c not in seen:
+            seen.add(c); out.append(c); c = self.fat[c]
+        if c < 0xFFF8 and out:
+            self.warn.append(f'{what}: the chain of its parts is broken')
+        return out
+
+    def runs(self, chain, blocks=None):
+        out, left = [], len(chain) * self.spc if blocks is None else blocks
+        for c in chain:
+            n = min(left, self.spc); left -= n
+            if out and out[-1][0] + out[-1][1] == self.lba(c):
+                out[-1][1] += n
+            elif n:
+                out.append([self.lba(c), n])
+        return [tuple(r) for r in out]
+
+    def tree(self, path, runs, depth):
+        self.reset(runs); self.c.fetch(runs); long, dirs, names = [], [], set(); done = False
+        for a, n in runs:
+            for lba in range(a, a + n):
+                if done:
+                    break
+                if self.c.map[lba] != 1:
+                    self.warn.append(f'a part of the folder /{"/".join(path)} is damaged, files may be missing'); long = []; continue
+                b = self.c.get(lba, 1)
+                for o in range(0, 512, 32):
+                    e = b[o:o + 32]
+                    if e[0] == 0:
+                        done = True; break
+                    if e[0] == 0xE5:
+                        long = []; continue
+                    if e[11] & 0x3F == 0x0F:                                # a part of the long name, the last one comes first
+                        if e[0] & 0x40:
+                            long = []
+                        long.append((e[0] & 0x1F, e[13], e[1:11] + e[14:26] + e[28:32])); continue
+                    parts, long = long, []
+                    if e[11] & 8 or e[0] == 0x2E:
+                        continue
+                    name = self.name(e, parts); up = name.lower(); k = 2
+                    while up in names:
+                        stem, dot, ext = name.rpartition('.'); name2 = f'{stem or ext}~{k}{dot if stem else ""}{ext if stem else ""}'; up = name2.lower(); k += 1
+                        if up not in names:
+                            name = name2
+                    names.add(up); first, length = struct.unpack_from('<HI', e, 26); t, d = struct.unpack_from('<HH', e, 22)
+                    try:
+                        when = time.mktime((1980 + (d >> 9), d >> 5 & 15, d & 31, t >> 11, t >> 5 & 63, (t & 31) * 2, 0, 0, -1)) if d >> 5 & 15 and d & 31 else 0
+                    except (ValueError, OverflowError):
+                        when = 0
+                    if e[11] & 0x10:
+                        dirs.append((path + (name,), first))
+                    else:
+                        c = self.chain(first, '/' + '/'.join(path + (name,))) if length else []
+                        if len(c) * self.spc * 512 < length:
+                            self.warn.append(f'/{"/".join(path + (name,))}: {length} bytes, but only {len(c) * self.spc * 512} are there')
+                        self.files.append({'path': path + (name,), 'size': min(length, len(c) * self.spc * 512), 'time': when, 'chain': c, 'hidden': e[11] & 6}); self.used.update(c)
+        for p, first in dirs:
+            if first in self.used or depth > 30 or not 2 <= first < self.clusters + 2:
+                self.warn.append(f'/{"/".join(p)}: this folder leads into a circle or nowhere'); continue
+            c = self.chain(first, '/' + '/'.join(p)); self.used.update(c); self.folders.append(p); self.tree(p, self.runs(c), depth + 1)
+
+    @staticmethod
+    def name(e, parts):
+        s = 0
+        for x in e[:11]:
+            s = ((s & 1) << 7) + (s >> 1) + x & 255
+        parts = parts[::-1]; name = ''
+        if parts and [p[0] for p in parts] == list(range(1, len(parts) + 1)) and all(p[1] == s for p in parts):
+            name = b''.join(p[2] for p in parts).decode('utf-16-le', 'replace').split('\0')[0].rstrip('￿')
+        if not name:
+            stem, ext = (bytes([0xE5 if e[0] == 5 else e[0]]) + e[1:8]).decode('cp850').rstrip(), e[8:11].decode('cp850').rstrip()
+            name = (stem.lower() if e[12] & 8 else stem) + ('.' + (ext.lower() if e[12] & 16 else ext) if ext else '')
+        name = re.sub(r'[\x00-\x1f/\\\x7f\ud800-\udfff]', '_', name).strip()
+        return '_' + name if name.startswith('.') or not name else name     # never a way out of our folder
+
+    def free(self):
+        return sum(1 for c in self.fat[2:self.clusters + 2] if c == 0) * self.spc * 512
+
+    def need(self, f):
+        return self.runs(f['chain'], (f['size'] + 511) // 512)
+
+
+# ---------- commands
+def kind(f):
+    n = f['path'][-1]; return n.rpartition('.')[2].lower() if '.' in n else ''
+
+
+def wanted(f):
+    """pictures everywhere, and everything but sounds, films and programs in the folders for clock faces, themes and so on"""
+    if f['path'][0].lower() in PRIVATE or f['path'][0].startswith('@') and kind(f) not in PICTURES:
+        return False
+    return kind(f) in PICTURES or kind(f) not in SOUNDS and any(PLACES.search(p) for p in f['path'][:-1])
+
+
+def show(fat, copy):
+    """the folders with sizes on the screen, every file in liste.txt"""
+    sums = {}
+    for f in fat.files:
+        for i in range(len(f['path'])):
+            s = sums.setdefault(f['path'][:i], [0, 0]); s[0] += 1; s[1] += f['size']
+    out = ['    size   files  folder']; allf = []; pick = [f for f in fat.files if wanted(f)]; marks = {f['path'][:i] for f in pick for i in range(1, len(f['path']))}
+    for p in sorted(fat.folders, key=lambda p: [x.lower() for x in p]):
+        n, b = sums.get(p, (0, 0)); here = [f for f in fat.files if f['path'][:-1] == p]; kinds = {}
+        for f in here:
+            kinds[kind(f) or 'without'] = kinds.get(kind(f) or 'without', 0) + 1
+        ks = ', '.join(f'{v} {k}' for k, v in sorted(kinds.items(), key=lambda x: -x[1])[:6])
+        line = f'{size(b):>9} {n:>6}  {"  " * len(p)}{p[-1] if p else "storage chip"}/' + (f'   ({ks})' if ks else ''); allf.append(line)
+        if len(p) < 4:
+            out.append(('* ' if p in marks else '  ') + line)
+        for f in sorted(here, key=lambda f: f['path'][-1].lower()):
+            allf.append(f'{size(f["size"]):>9} {"":>6}  {"  " * (len(p) + 1)}{f["path"][-1]}   {time.strftime("%d.%m.%Y %H:%M", time.localtime(f["time"])) if f["time"] else ""}')
+    total, free = fat.clusters * fat.spc * 512, fat.free()
+    tail = [f'{len(fat.files)} files in {len(fat.folders)} folders. {size(total)} in all, {size(total - free)} used, {size(free)} free.'] + [f'Note: {w}' for w in fat.warn[:20]]
+    path = copy.base + '/liste.txt'
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(allf + tail + fat.warn[20:]) + '\n')
+    own(path); print('\n'.join(out[:200] + (['  ... the rest is in liste.txt'] if len(out) > 200 else []) + tail))
+    print(f'Every single file is in {path}')
+    b = sum(f['size'] for f in pick); print(f'"hole" would copy the pictures from the folders with a star: {len(pick)} files, {size(b)}.')
+    return pick
+
+
+def check(fat, copy):
+    """files that changed in the watch since the last time are read again"""
+    old, new = copy.state.get('files', {}), {}
+    known = bytearray(copy.watch.blocks)
+    for f in fat.files:
+        k = '/'.join(f['path']); v = [f['size'], int(f['time']), zlib.crc32(repr(f['chain']).encode())]; new[k] = v
+        if old.get(k) == v:
+            for a, n in fat.runs(f['chain']):
+                known[a:a + n] = b'\1' * n
+    for i in range(fat.at + fat.data, copy.watch.blocks):
+        if not known[i] and copy.map[i] and i not in copy.fresh:
+            copy.map[i] = 0
+    copy.state['files'] = new; copy.save()
+
+
+def write(fat, copy, files):
+    """the files that are whole go to the folder dateien. Returns how many were new, already there, damaged, not read yet"""
+    n = [0, 0, 0, 0]; sums = {}
+    for f in files:
+        parts = [copy.map[a:a + k] for a, k in fat.need(f)]; path = os.path.join(copy.base, 'dateien', *f['path'])
+        if any(0 in p for p in parts):
+            n[3] += 1; continue
+        broken = any(2 in p for p in parts); data = b''.join(copy.get(a, k) for a, k in fat.need(f))[:f['size']]
+        folder(os.path.dirname(path)); path += '.beschaedigt' if broken else ''
+        if broken:
+            n[2] += 1
+        sums[os.path.relpath(path, copy.base)] = hashlib.sha256(data).hexdigest()
+        if os.path.exists(path) and os.path.getsize(path) == len(data) and open(path, 'rb').read() == data:
+            n[1] += not broken; continue
+        with open(path + '.neu', 'wb') as o:
+            o.write(data)
+        if f['time'] > 0:
+            os.utime(path + '.neu', (f['time'], f['time']))
+        own(path + '.neu'); os.replace(path + '.neu', path); n[0] += not broken
+    return n, sums
+
+
+def fetch_files(fat, copy, files, everything):
+    runs = [r for f in files for r in fat.need(f)]
+    if everything:
+        runs = [(0, fat.at + fat.data)] + [(fat.lba(c), fat.spc) for c in range(2, fat.clusters + 2) if fat.fat[c] and fat.fat[c] != 0xFFF7]
+    runs = join(runs); need = sum(n for _, n in runs) * 512; room = shutil.disk_usage(copy.base).free
+    if room < need * 2 + 50e6:
+        raise Fail(f'Not enough space on the disk of the PC: {size(need * 2)} are needed, {size(room)} are free.')
+    have = sum(copy.map[a:a + n].count(1) for a, n in runs) * 512
+    print(f'\n{len(files)} files, {size(need)}.' + (f' {size(have)} of that are here already.' if have > 1e5 else '') + ' Leave the cable in. Ctrl+C stops, the same command goes on later.', flush=True)
+    stop = None
+    try:
+        copy.fetch(runs, 'copying')
+    except (KeyboardInterrupt, Fail) as e:
+        stop = e; copy.save(); print()
+    n, sums = write(fat, copy, files)
+    print(f'{n[0]} new files, {n[1]} were there already' + (f', {n[2]} DAMAGED (saved as .beschaedigt, zeros in the holes)' if n[2] else '') + (f', {n[3]} not read yet' if n[3] else '') + f'. They are in {copy.base}/dateien')
+    if everything and not stop:
+        print('Making the check sums ...', flush=True); h = hashlib.sha256(); copy.img.seek(0)
+        for b in iter(lambda: copy.img.read(1 << 20), b''):
+            h.update(b)
+        sums['chip.img'] = h.hexdigest()
+    if sums:
+        name = copy.base + '/SHA256SUMS'
+        with open(name + '.neu', 'w', encoding='utf-8') as f:
+            f.write(''.join(f'{h}  {p}\n' for p, h in sorted(sums.items())))
+        own(name + '.neu'); os.replace(name + '.neu', name)
+        print(f'Check sums: {name}  (test them with:  cd {copy.base} && sha256sum -c --quiet SHA256SUMS)')
+    if everything and not stop:
+        d = [i for i, b in enumerate(copy.map) if b == 2]
+        print(f'The backup of the chip is {copy.base}/chip.img. The free places in it are empty.' + (f' {len(d)} blocks could not be read.' if d else ' Every used block is right.'))
+    if stop:
+        raise stop
+
+
+def main():
+    a, opt, words = sys.argv[1:], {'port': None, 'wait': 600.0, 'plan': 'a', 'ordner': None, 'image': None, 'langsam': False, 'alles': False}, []
+    while a:
+        w = a.pop(0)
+        if w in ('--langsam', '--alles'):
+            opt[w[2:]] = True
+        elif w.startswith('--') and w[2:] in opt and a:
+            opt[w[2:]] = float(a.pop(0)) if w == '--wait' else a.pop(0)
+        else:
+            words.append(w)
+    if not words or words[0] not in ('liste', 'hole', 'png') or any(w.startswith('-') for w in words):
+        print(__doc__); return 1
+    base = os.path.abspath(opt['ordner'] or os.path.join(HERE, '../../backup/speicher'))
+    if words[0] == 'png':
+        return pictures(base)
+    if not opt['image'] and not opt['port'] and os.geteuid():
+        raise Fail('Please start with sudo.')
+    folder(base); logfile = open(base + '/log.txt', 'a'); own(base + '/log.txt')
+    def log(s): logfile.write(time.strftime('%Y-%m-%d %H:%M:%S ') + s + '\n'); logfile.flush()
+    log('--- ' + ' '.join(sys.argv[1:])); watch = Image(opt['image']) if opt['image'] else Watch(opt, log)
+    if opt['image']:
+        watch.log = log
+    copy = Copy(base, watch)
+    copy.again(); copy.begin(); done = 1
+    try:
+        fat = Fat(copy); check(fat, copy); log(f'{len(fat.files)} files, {fat.clusters} clusters of {fat.spc} blocks, data from block {fat.at + fat.data}')
+        if words[0] == 'liste':
+            show(fat, copy)
+        else:
+            place = [x for w in words[1:] for x in [tuple(p.lower() for p in re.split(r'[/\\]', w) if p and p.lower() != 'e:')]]
+            files = fat.files if opt['alles'] else [f for f in fat.files if any(tuple(p.lower() for p in f['path'][:len(x)]) == x for x in place)] if place else [f for f in fat.files if wanted(f)]
+            if place and not files:
+                raise Fail('There is no such folder or file. "sudo ./bilder liste" shows them.')
+            fetch_files(fat, copy, files, opt['alles'])
+            for w in fat.warn[:20]:
+                print('Note: ' + w)
+        done = 0
+    finally:
+        try:
+            copy.save()
+            if watch.__class__ is Watch and watch.p and not done:
+                watch.ask('X', 0, 0, 1)
+        except (Gone, OSError, owl.termios.error) as e:
+            log(f'end: {e}')
+        watch.close()
+    if words[0] == 'hole':
+        try:
+            pictures(copy.base)
+        except Fail as e:
+            print(e)
+    print('\nDone, nothing in the watch was changed. ' + ('If you want the pictures now: leave the cable in and start  sudo ./bilder hole\n' if words[0] == 'liste' else '\n') + END)
+    return 0
+
+
+# ---------- pictures. ABM and AB2 are the vendor's own kinds: colour tables and packed numbers. Found in the drawing code of the old software (ABM
+# 0x100a62d4 and 0x100a555c, AB2 0x1037be98, 0x102d9326 and 0x1006604c) and compared with it in an emulator, pixel by pixel. Number 0 is empty
+class Strange(Exception):
+    pass
+
+
+def rgb565(v):
+    r, g, b = v >> 11, v >> 5 & 63, v & 31; return r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2
+
+
+def colour(e):
+    return rgb565(e[0] | e[1] << 8) if len(e) == 2 else (e[2], e[1], e[0])
+
+
+def clear(c, a):
+    """half transparent colours are stored already multiplied"""
+    return bytes([min(255, (x * 255 + a // 2) // a) for x in c] + [a]) if a else b'\0\0\0\0'
+
+
+def frame(w, h, l, t, vw, vh, table, index):
+    side, right = bytes(4 * l), bytes(4 * (w - l - vw)); out = [bytes(4 * w)] * t
+    for y in range(vh):
+        out.append(side + b''.join([table[i] for i in index[y * vw:y * vw + vw]]) + right)
+    return b''.join(out + [bytes(4 * w)] * (h - t - vh))
+
+
+def edges(d, w, h, l, t, r, b, n):
+    if not (0 < w <= 1024 and 0 < h <= 1024 and l + r < w and t + b < h and 0 < n <= 4096):
+        raise Strange('the head does not fit')
+
+
+def abm(d):
+    """width, height (bit 15: 24 bit colours, else 16), number of full colours with the empty one, number of half transparent ones, four empty edges"""
+    if len(d) < 14:
+        raise Strange('too short')
+    w, h, full, half, l, t, r, b = struct.unpack_from('<HHHH4B', d); cs = 3 if h >> 15 else 2; w &= 0x7FFF; h &= 0x7FFF; n = full + half
+    edges(d, w, h, l, t, r, b, n); vw, vh = w - l - r, h - t - b; bits = (n - 1).bit_length(); clr = 12 + (n - 1) * cs; at = clr + half + 1 & ~1; end = at + (vw * vh * bits + 7) // 8
+    if not full or not 0 <= len(d) - end <= 3:
+        raise Strange(f'{len(d)} bytes, but {end} expected')
+    c = [colour(d[12 + i * cs:12 + i * cs + cs]) for i in range(n - 1)]
+    table = [bytes(4)] + [bytes(x) + b'\xff' if i < full else clear(x, 255 - d[clr + i - full]) for i, x in enumerate(c, 1)]
+    if not bits:
+        index = [0] * (vw * vh)
+    elif bits == 8:
+        index = list(d[at:end])
+    else:
+        index, m, sh = [], (1 << bits) - 1, [i * bits for i in range(8)]
+        for o in range(at, end, bits):                                      # eight numbers lie in as many bytes as each has bits
+            v = int.from_bytes(d[o:o + bits], 'little'); index += [v >> k & m for k in sh]
+    if max(index[:vw * vh]) >= n:
+        raise Strange('a colour number is too large')
+    return w, h, frame(w, h, l, t, vw, vh, table, index)
+
+
+def ab2(d):
+    """like ABM, but short runs: 8 bits (number - 1, bit 7: each has its own colour), then the colours"""
+    if len(d) < 14:
+        raise Strange('too short')
+    x, y, full, half = struct.unpack_from('<IIHH', d); w, h, l, t, r, b, kind = x & 4095, x >> 12 & 4095, x >> 24, y & 255, y >> 8 & 255, y >> 16 & 255, y >> 24 & 15
+    if kind > 5 or y >> 28 & 7 != 1:
+        raise Strange(f'AB2 of an unknown kind {kind}, {y >> 28 & 7}')
+    cs, ts = 2 if kind & 1 else 3, {2: 4, 3: 3}.get(kind, 0); edges(d, w, h, l, t, r, b, full + half); vw, vh = w - l - r, h - t - b
+    two = 12 + full * cs + 1 & ~1; two = two if kind & 1 else two + 3 & ~3; at = two + half * ts + 1 & ~1; bits = (full + half).bit_length()
+    if half and not ts or at >= len(d):
+        raise Strange('the colours do not fit')
+    table = [bytes(4)] + [bytes(colour(d[12 + i * cs:12 + i * cs + cs])) + b'\xff' for i in range(full)]
+    for i in range(half):
+        e = d[two + i * ts:two + i * ts + ts]; table.append(clear(colour(e[:-1]), 255 - e[-1]))
+    index, pos, m = [], at * 8, (1 << bits) - 1; top = len(d) * 8
+    while len(index) < vw * vh:
+        if pos + 8 > top:
+            raise Strange('it ends too early')
+        c = int.from_bytes(d[pos >> 3:(pos >> 3) + 2], 'little') >> (pos & 7) & 255; pos += 8; k = (c & 127) + 1; k = k if c & 128 else 1
+        v = int.from_bytes(d[pos >> 3:(pos + k * bits + 7) >> 3], 'little') >> (pos & 7); pos += k * bits
+        index += [v >> i * bits & m for i in range(k)] if c & 128 else [v & m] * ((c & 127) + 1)
+    if max(index) >= len(table) or not 0 <= len(d) - (pos + 7) // 8 <= 3:
+        raise Strange(f'{len(d)} bytes, but {(pos + 7) // 8} expected')
+    return w, h, frame(w, h, l, t, vw, vh, table, index)
+
+
+def pbm(d):
+    """a plain picture of the vendor: PBM 0, kind, bytes for a point, width, height"""
+    n, w, h = struct.unpack_from('<BHH', d, 5); edges(d, w, h, 0, 0, 0, 0, 1)
+    if n not in (2, 3, 4) or len(d) < 12 + w * h * n:
+        raise Strange('PBM of an unknown kind')
+    p = d[12:12 + w * h * n]; return w, h, b''.join([bytes(colour(p[i:i + min(n, 3)])) + (p[i + 3:i + 4] if n == 4 else b'\xff') for i in range(0, len(p), n)])
+
+
+def decode(d, name):
+    """a list of Pillow pictures, more than one if it moves"""
+    from PIL import Image, ImageSequence
+    import io
+    if d[:8] == b'\x89PNG\r\n\x1a\n' or d[:3] in (b'\xff\xd8\xff', b'GIF') or d[:2] == b'BM' or d[:4] == b'RIFF' and d[8:12] == b'WEBP':
+        try:
+            return [f.convert('RGBA') for f, _ in zip(ImageSequence.Iterator(Image.open(io.BytesIO(d))), range(100))]
+        except Exception as e:
+            raise Strange(f'damaged picture: {e}')
+    why = []
+    for way in ((pbm,) if d[:4] == b'PBM\0' else (ab2, abm) if name.lower().endswith('.ab2') else (abm, ab2)):
+        for skip in (0, 8):                                                 # with the eight bytes that stand before pictures inside the program
+            try:
+                w, h, px = way(d[skip:]); return [Image.frombytes('RGBA', (w, h), px)]
+            except (Strange, struct.error, IndexError) as e:
+                why.append(f'{way.__name__}: {e}')
+    raise Strange(why[0])
+
+
+def pictures(base):
+    """png/ with the same folders, and uebersicht.png with numbers and names, folder by folder"""
+    root = base + '/dateien'
+    if not os.path.isdir(root):
+        raise Fail(f'There is nothing in {root} yet. First:  sudo ./bilder hole')
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        raise Fail('The files are copied. To see them as PNG with an overview, Pillow is needed:  sudo apt install python3-pil  and then  ./bilder png')
+    done, odd = [], []; files = sorted((os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs), key=lambda p: [x.lower() for x in p.split('/')])
+    for i, path in enumerate(files):
+        rel = os.path.relpath(path, root); ext = rel.rpartition('.')[2].lower(); n = os.path.getsize(path)
+        if ext in SOUNDS or not n or n > 20e6:
+            continue
+        data = open(path, 'rb').read()
+        try:
+            ims = decode(data, rel)
+        except Strange as e:
+            if ext in PICTURES or PLACES.search(rel):
+                odd.append(f'{rel}  {n} bytes  {data[:32].hex(" ")}  ({e})')
+            continue
+        for k, im in enumerate(ims):
+            out = f'{base}/png/{rel}' + (f'.{k:02d}' if len(ims) > 1 else '') + '.png'; folder(os.path.dirname(out)); im.save(out); own(out)
+        done.append((rel, ims[0], len(ims)))
+        print(f'\r  pictures: {len(done)} ({(i + 1) * 100 // len(files)} %)', end='', flush=True)
+    print()
+    if odd:
+        name = base + '/unbekannt.txt'; open(name, 'w', encoding='utf-8').write('\n'.join(odd) + '\n'); own(name)
+        print(f'{len(odd)} files are pictures of an unknown kind or no pictures. They are saved unchanged, their first 32 bytes are in {name}. For example:\n  ' + '\n  '.join(odd[:5]))
+    if not done:
+        raise Fail('There is no picture among the files.')
+    words = ''.join(rel for rel, _, _ in done); far = any(ord(c) > 0x2E00 for c in words)       # Chinese names need another font
+    for name in ['/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc'] * far + ['/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', None]:
+        try:
+            font, big = (ImageFont.truetype(name, 10), ImageFont.truetype(name, 15)) if name else (ImageFont.load_default(),) * 2; break
+        except OSError:
+            pass
+    W, CW, CH, COLS = 1360, 132, 180, 10; pages, y, x, last, spots = [[]], 10, 0, None, []
+    for nr, (rel, im, n) in enumerate(done, 1):                             # first the places, then the drawing
+        where = os.path.dirname(rel)
+        if where != last or x == COLS:
+            y += CH if last is not None else 0; x = 0
+            if y > 14000:
+                pages.append([]); y, last = 10, None
+            if where != last:
+                pages[-1].append((10, y, None, where or '/', None)); y += 28; last = where
+        pages[-1].append((10 + x * (CW + 3), y, im, f'{nr}  ' + os.path.basename(rel) + (f'  ({n} pictures)' if n > 1 else ''), im.size)); x += 1
+    for old in glob.glob(base + '/uebersicht*.png'):
+        os.remove(old)
+    for i, page in enumerate(pages):
+        sheet = Image.new('RGB', (W, max(p[1] for p in page) + CH + 10), (60, 63, 70)); draw = ImageDraw.Draw(sheet)
+        for px, py, im, text, dim in page:
+            if im is None:
+                draw.rectangle((0, py, W, py + 24), fill=(35, 37, 42)); draw.text((px, py + 2), text, fill=(255, 215, 120), font=big); continue
+            f = min(CW / im.width, 142 / im.height, 3); im = im.resize((max(1, round(im.width * f)), max(1, round(im.height * f))), Image.NEAREST if f > 1 else Image.LANCZOS)
+            draw.rectangle((px, py, px + im.width - 1, py + im.height - 1), fill=(110, 114, 124)); sheet.paste(im, (px, py), im)
+            lines, text = [], text + f'  {dim[0]}x{dim[1]}'
+            while text and len(lines) < 3:
+                k = len(text)
+                while k > 1 and draw.textlength(text[:k], font=font) > CW:
+                    k -= 1
+                lines.append(text[:k]); text = text[k:]
+            for k, t in enumerate(lines):
+                draw.text((px, py + 143 + 11 * k), t, fill=(235, 235, 235), font=font)
+        name = base + '/uebersicht' + (f'_{i + 1}' if i else '') + '.png'; sheet.save(name); own(name)
+    name = base + '/nummern.txt'; open(name, 'w', encoding='utf-8').write(''.join(f'{i}  {rel}\n' for i, (rel, _, _) in enumerate(done, 1))); own(name)
+    print(f'{len(done)} pictures are in {base}/png, all of them at a glance with numbers in {base}/uebersicht.png' + (f' and {len(pages) - 1} more' if len(pages) > 1 else ''))
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (Fail, Gone, Other, OSError, owl.termios.error) as e:
+        print(f'\n{e}'); sys.exit(2)
+    except KeyboardInterrupt:
+        print('\nStopped. What was read is safe, the same command goes on from there.\n' + END); sys.exit(130)

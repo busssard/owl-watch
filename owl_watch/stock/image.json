@@ -1,0 +1,18 @@
+[
+ {"do": "games", "why": "107 KB: sounds and pictures of the games that nobody can reach any more. Before languages"},
+ {"do": "languages", "why": "162 KB, together with the large pictures of the games 180 KB in one piece"},
+ {"do": "memory", "size": "0x7F000", "why": "508 KB of memory for Owl Watch. This size keeps the changed packed code in its place"},
+ {"do": "blob", "at": "0x10186A00", "file": "../build/stock/owl_gate.bin", "symbols": "../build/stock/owl.nm", "why": "start function that checks the program"},
+ {"do": "blob", "at": "0x10187000", "file": "../build/stock/owl_code.bin", "why": "Owl Watch"},
+ {"do": "blob", "at": "0x100FACE0", "file": "../build/stock/owl_more.bin", "why": "Owl Watch, what does not fit into the first room"},
+ {"do": "blob", "at": "0x903C9000", "file": "../build/stock/inhalt.bin", "why": "questions and people, can be replaced alone"},
+ {"do": "blob", "at": "0x903CD000", "file": "../build/stock/owl_data.bin", "why": "fonts"},
+ {"do": "words", "at": "0x101C0D1C", "old": ["0x1042B085", "0x1042B091", "0x1042B09D", "0x1042B0B5", "0x1042B0A9", "0x1042B17D", "0x1042BED5", "0x1042BEC5", "0x1042BECD", "0x1042D36D", "0x1042D35D", "0x1042D37D", "0x1042D365", "0x1042D375", "0x1042D38D", "0x1042D385", "0x1042D4C7", "0x1042D467", "0x1042D477", "0x1042D46F", "0x1042D4CF", "0x1042D47F", "0x1042D4AF", "0x1042D4BF", "0x1042D4A7", "0x1042D45F", "0x1042D48F", "0x1042D49F", "0x1042D497", "0x1042D487", "0x1042D4B7"], "new": ["owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1", "owl_gate+1"], "why": "all 31 entries of the list of games open Owl Watch, so no game of the original can be reached"},
+ {"do": "words", "at": "0x1012FC3C", "old": ["0x1040A241"], "new": ["owl_home+1"], "why": "home screen: the original function runs first, then ours sets a timer"},
+ {"do": "bytes", "at": "0x102E2F2A", "old": "02f02bfc", "new": "c0460020", "why": "a function of the original that acted on certain messages by itself is switched off"},
+ {"do": "bytes", "at": "0x100C2B54", "old": "ffb50b4c0600", "new": "0020c0437047", "why": "no connection to any server: the function that opens a connection answers -1. Only the web part and the app platform of the original call it"},
+ {"do": "bytes", "at": "0x100C2B88", "old": "ffb587b00798", "new": "0020c0437047", "why": "no question for the address of a server: answers -1. Only the same two parts call it"},
+ {"do": "bytes", "at": "0x10415A70", "old": "10b5064c064900220f2067f78ffc", "new": "10b5f3200121002262f738fe10bd", "why": "the SOS of the original dialled 112 by itself when no number is stored or the network is not complete. Now it shows its own text 0xF3, No number, and dials nothing"},
+ {"do": "bytes", "at": "0x1039C834", "old": "687474703a2f2f66756e2e7863676e6a2e636f6d3a393039392f73686f702f736d6172742e6a7370", "new": "687474703a2f2f302e302e302e302f00000000000000000000000000000000000000000000000000", "why": "second lock: the address of the server that the original contacted after seven days is gone"},
+ {"do": "bytes", "at": "0x103D9CA8", "old": "687474703a2f2f6d2e776f6576652e636f6d3a383039392f677761702f", "new": "687474703a2f2f302e302e302e302f0000000000000000000000000000", "why": "second lock: the address of the other server is gone"}
+]

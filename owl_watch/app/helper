@@ -1,0 +1,219 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The only part of the app that runs with the rights of an administrator. The window starts it with pkexec, talks to it in lines of JSON, and it ends with the window.
+
+It knows five commands and nothing else. There is no shell, no command from outside and no free path: images are names in backup/images, books are names of folders in
+hoerbuch, files of the watch are the few kinds listed in may_read(). It writes nothing itself: the software goes through linux/restore, the books through linux/buecher, with
+all their rules (never the bootloaders, never the area with the IMEI, only adding on the storage chip). Files of the watch are handed to the window, which saves them as you.
+
+  {"do": "software", "image": NAME, "unsafe": false}   compares, tells what is in the watch and waits for {"do": "write"} or {"do": "leave"}
+  {"do": "storage"}                                    reads what is on the storage chip: books, memos, the saved block, photos, room
+  {"do": "read", "files": [PATH, ...]}                 hands over files
+  {"do": "books", "folders": [NAME, ...]}              copies prepared books
+  {"do": "stop"}                                       ends waiting and copying in order. Never the writing of the software
+Closing the line ends the helper. If it is writing the software then, it finishes that first.
+
+For tests, and only without the rights of an administrator:  helper --ports SOFTWARE,STORAGE --project FOLDER"""
+import base64, glob, hashlib, json, os, pwd, queue, re, signal, subprocess, sys, threading, time
+sys.dont_write_bytecode = True
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+
+HERE = os.path.dirname(os.path.realpath(__file__)); LINUX = os.path.join(HERE, '../linux'); STOCK = os.path.join(HERE, '../stock')
+NAME = re.compile(r'[a-z0-9_]{1,40}\.bin'); BOOK = re.compile(r'[A-Z0-9_]{1,8}')
+MOST = 40_000_000                                                             # bytes that are handed over for one file
+
+
+class Refused(Exception): pass
+
+
+def tool(name):
+    l = SourceFileLoader(name, os.path.join(LINUX, name)); m = module_from_spec(spec_from_loader(name, l)); sys.modules[name] = m; l.exec_module(m); return m
+
+
+OUT = os.fdopen(os.dup(1), 'w', encoding='utf-8'); os.dup2(2, 1); LOCK = threading.Lock()      # what the tools print must not get between our lines
+def tell(ev, **k):
+    with LOCK:
+        try: OUT.write(json.dumps({'ev': ev, **k}, ensure_ascii=False) + '\n'); OUT.flush()
+        except (OSError, ValueError): pass                                    # the window is gone. What has begun is finished all the same
+
+
+# ---------- what the tools say becomes events
+class Said:
+    """takes the words of a tool, line by line. Every line goes to the log of the window, some of them mean something"""
+    MEANS = ((r'^Waiting \.\.\.', lambda m: ('waiting', {})), (r'WATCH CONNECTED|is still running in the watch', lambda m: ('contact', {})),
+             (r'^Battery: ([\d.]+) V', lambda m: ('battery', {'volt': float(m[1])})), (r'comparing (\d+) %', lambda m: ('comparing', {'percent': int(m[1])})),
+             (r'written (\d+) of (\d+)', lambda m: ('written', {'n': int(m[1]), 'of': int(m[2])})), (r'^The contact broke off', lambda m: ('lost', {})),
+             (r'^\s*(\d+) %, (\d+) KB a second, still (\d+):(\d\d) min', lambda m: ('copying', {'percent': int(m[1]), 'rate': int(m[2]), 'left': int(m[3]) * 60 + int(m[4])})),
+             (r'^New: (.*)\. ([\d.]+ \w+)\. Then', lambda m: ('copy', {'what': m[1], 'size': m[2]})), (r'^Everything is written, now it is read once more', lambda m: ('checking', {})))
+    def __init__(self): self.rest = ''; self.all = ''
+    def write(self, s):
+        self.all += s; self.rest += s
+        while (m := re.search(r'[\r\n]', self.rest)): self.line(self.rest[:m.start()]); self.rest = self.rest[m.end():]
+        if len(self.all) > 200_000: self.all = self.all[-100_000:]
+    def line(self, l):
+        if not l.strip(): return
+        for want, make in self.MEANS:
+            if (m := re.search(want, l)): ev, k = make(m); tell(ev, **k); break
+        if not re.search(r'comparing \d+ %|written \d+ of|KB a second', l): tell('say', text=l[:600])
+    def flush(self):
+        """also what has no end of the line yet, the signs of progress"""
+        if re.search(r'%|written \d+ of', self.rest): self.line(self.rest)
+
+
+class Helper:
+    def __init__(self, ports, project):
+        self.inst = tool('installer'); self.top = project or self.inst.project(); self.ports = ports or [None, None]
+        self.todo, self.child, self.fixed, self.busy, self.gone, self.modem = queue.Queue(), None, False, False, False, False
+
+    # ---------- the window
+    def listen(self):
+        for line in sys.stdin:
+            try: c = json.loads(line); assert isinstance(c, dict)
+            except (ValueError, AssertionError): continue
+            if c.get('do') == 'stop': self.stop()
+            else: self.todo.put(c)
+        self.gone = True; self.stop(); self.todo.put(None)
+
+    def stop(self):
+        if self.fixed: return                                                 # the software is being written, that has to come to its end
+        if self.child: self.child.send_signal(signal.SIGINT)
+        elif self.busy: signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
+        else: return
+        self.todo.put({'do': 'leave'})
+
+    # ---------- running one of our tools
+    def run(self, words, answer=None):
+        said = Said(); p = self.child = subprocess.Popen([sys.executable, '-I', '-u', *words], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        asked = False
+        while True:
+            try: d = os.read(p.stdout.fileno(), 65536)
+            except KeyboardInterrupt: continue
+            if not d: break
+            said.write(d.decode(errors='replace')); said.flush()
+            if answer and not asked and said.rest.endswith('to start: '):
+                asked = True; a = answer(said.all)
+                try: p.stdin.write((a + '\n').encode()); p.stdin.flush()
+                except OSError: pass                                          # it was stopped meanwhile
+        said.write('\n'); r = p.wait(); self.child = None; return r, said.all
+
+    def port(self, i): return ['--port', self.ports[i]] if self.ports[i] else []
+    def quiet_modem(self):
+        if self.ports[0] or self.modem: return
+        self.modem = subprocess.run(['/usr/bin/systemctl', 'is-active', 'ModemManager'], capture_output=True).returncode == 0 and subprocess.run(['/usr/bin/systemctl', 'stop', 'ModemManager'], capture_output=True).returncode == 0
+
+    # ---------- the software
+    def software(self, c):
+        name = c.get('image', '')
+        if not isinstance(name, str) or not NAME.fullmatch(name): raise Refused('no such image')
+        path = os.path.join(self.top, 'backup/images', name); image = open(path, 'rb').read(); inst = self.inst
+        r = subprocess.run([sys.executable, os.path.join(STOCK, 'check_safe.py'), path], capture_output=True, text=True); safe = r.returncode == 0 and 'BAD' not in r.stdout
+        tell('say', text=f'{name}: ' + ('all unwanted functions of the original are off' if safe else 'UNWANTED FUNCTIONS OF THE ORIGINAL ARE ACTIVE'))
+        if not safe and c.get('unsafe') is not True: raise Refused('unsafe')
+        versions, state = inst.known(image, self.top), {}
+        def answer(text):
+            ok, why = inst.judge(text, versions); prog, boot = re.search(r'^  program: (.*)$', text, re.M), re.search(r'^  bootloaders: ', text, re.M)
+            p = inst.spread(prog[1]) if prog else set(); same = [k for k, v in versions.items() if v == p]; phrase = re.search(r'Type  (WRITE \d+)  to start: $', text)
+            tell('say', text=('GOOD: ' if ok else 'STOP: ') + why); tell('found', ok=bool(ok and phrase), pieces=len(p), versions=same, partial=ok and not same, watch=2 if boot else 1, safe=safe)
+            while True:
+                try: a = self.todo.get(timeout=.5)
+                except queue.Empty:
+                    if not self.ports[0] and not self.there(): tell('unplugged'); state['left'] = True; return 'no'
+                    continue
+                if a and a.get('do') == 'write' and ok and phrase: self.fixed = True; tell('writing', of=len(p)); return phrase[1]
+                if a is None: self.todo.put(None)
+                if a is None or a.get('do') in ('leave', 'write'): state['left'] = True; return 'no'
+        try: r, text = self.run([os.path.join(LINUX, 'restore'), '--write', '--backup', path, *self.port(0)], answer)
+        finally: self.fixed = False
+        if r == 0 and 'Nothing to write.' in text: tell('found', ok=True, pieces=0, versions=[], partial=False, watch=2 if re.search(r'^  bootloaders: ', text, re.M) else 1, safe=safe); return 'current'
+        if state.get('left') or r in (1, 130): return 'left'
+        if r == 0 and 'Done. Every written piece was read back' in text: return 'written'
+        raise Refused(self.last(text))
+
+    def there(self): return any(v[:2] == tool_owl().BROM for v in tool_owl().usb_devices().values())
+    @staticmethod
+    def last(text):
+        """the reason, out of the last lines of a tool"""
+        l = [x.strip() for x in re.split(r'[\r\n]+', text) if x.strip() and '%' not in x and not x.startswith(('To end', 'the button for'))]; return ' '.join(l[-3:])[-500:] if l else 'the tool has said nothing'
+
+    # ---------- the storage chip, with the program of linux/buecher in the watch: reading only
+    def reader(self):
+        b = self.b = getattr(self, 'b', None) or tool('buecher'); note = lambda s: tell('say', text='  ' + ('the storage chip answers' if s.startswith('storage chip') else s[:300]))      # that line names the chip
+        opt = {'port': self.ports[1], 'wait': 600.0, 'plan': 'a', 'langsam': False, 'ordner': None, 'ja': True, 'nur': None}; return b, b.Writer(opt, note)
+
+    def with_chip(self, work):
+        """work(b, volume) with the storage chip open. Our program stays in the watch afterwards, so the next step needs no new contact"""
+        b, w = self.reader(); was, sys.stdout = sys.stdout, Said()
+        try:
+            b.again(w, w.start); look = b.Look(w); vol = b.again(w, lambda: b.fat16.Volume(look, w.blocks)); return work(b, vol, look, w)
+        except b.fat16.Unclean as e: raise Refused(f'The file system in the watch is not in order: {e}')
+        except (b.Fail, b.Gone, b.Other) as e: raise Refused(str(e))
+        finally: sys.stdout = was; w.close()
+
+    @staticmethod
+    def may_read(p, private):
+        """the memos, the saved block, the lists of the books, and what the family made with the old software"""
+        return re.fullmatch(r'OWL/MEMO/\d\.AMR|OWL/UHR\.[AB]|OWL/HOEREN/LISTE\d{0,3}\.BIN', p) or not p.startswith('OWL/') and any(x.lower() in private for x in p.split('/')[:-1])
+
+    def storage(self, c):
+        def work(b, vol, look, w):
+            allf = {'/'.join(p): v for p, v in vol.files.items()}; private = b.bilder.PRIVATE
+            files = [{'path': p, 'size': v[0], 'day': v[2][1], 'hour': v[2][0]} for p, v in allf.items() if self.may_read(p, private)]
+            for f in files:
+                if f['path'].startswith(('OWL/UHR', 'OWL/HOEREN')): f['data'] = base64.b64encode(vol.content(tuple(f['path'].split('/')))).decode()
+            tell('storage', id=hashlib.sha256(w.name.encode()).hexdigest()[:12], files=files, books=sorted({p[2] for p in vol.files if p[:2] == b.PLACE and len(p) == 4}), free=len(vol.free) * vol.spc * 512, total=vol.count * vol.spc * 512)
+        self.with_chip(work); return 'read'
+
+    def read(self, c):
+        want = c.get('files'); assert isinstance(want, list) and len(want) <= 2000 and all(isinstance(p, str) for p in want)
+        def work(b, vol, look, w):
+            for i, p in enumerate(want):
+                k = tuple(p.split('/'))
+                if not self.may_read(p, b.bilder.PRIVATE) or k not in vol.files or vol.files[k][0] > MOST: tell('file', path=p, error='not there'); continue
+                d = b.again(w, lambda: vol.content(k)); tell('file', path=p, n=i + 1, of=len(want), data=base64.b64encode(d).decode()); look.have.clear()
+        self.with_chip(work); return 'read'
+
+    def books(self, c):
+        want = c.get('folders'); assert isinstance(want, list) and want and all(isinstance(x, str) and BOOK.fullmatch(x) for x in want)
+        if any(not os.path.isdir(os.path.join(self.top, 'hoerbuch', x)) for x in want): raise Refused('no such book')
+        r, text = self.run([os.path.join(LINUX, 'buecher'), 'schreiben', os.path.join(self.top, 'hoerbuch'), '--nur', ','.join(want), '--ja', '--ordner', os.path.join(self.top, 'backup/speicher_vorher'), *self.port(1)])
+        if r == 130: return 'left'
+        if r or not ('Done: ' in text or 'Everything is in the watch already.' in text): raise Refused(self.last(text))
+        return 'copied'
+
+    def main(self):
+        threading.Thread(target=self.listen, daemon=True).start(); tell('ready')
+        try:
+            while (c := self.todo.get()) is not None:
+                do = c.get('do')
+                if do not in ('software', 'storage', 'read', 'books'): continue
+                self.quiet_modem(); self.busy = True
+                try: tell('end', do=do, result=getattr(self, do)(c))
+                except Refused as e: tell('end', do=do, result='refused', why=str(e))
+                except KeyboardInterrupt: tell('end', do=do, result='left')
+                except (AssertionError, OSError, ValueError, TypeError) as e: tell('end', do=do, result='refused', why=f'{type(e).__name__}: {e}')
+                finally: self.busy = False
+                if self.gone: break
+        finally:
+            if self.modem: subprocess.run(['/usr/bin/systemctl', 'start', 'ModemManager'], capture_output=True)
+
+
+def tool_owl(): return sys.modules.get('owl') or tool('owl')
+
+
+def main():
+    a, ports, project = sys.argv[1:], None, None
+    while a:
+        w = a.pop(0)
+        if w == '--ports' and a and os.geteuid(): ports = a.pop(0).split(',')
+        elif w == '--project' and a and os.geteuid(): project = os.path.abspath(a.pop(0))
+        else: print(__doc__, file=sys.stderr); return 1
+    if os.geteuid() and not ports: print('This part is started by the window.', file=sys.stderr); return 1
+    if os.geteuid() == 0:                                                      # files that the tools keep must belong to the person at the computer
+        os.environ['PATH'] = '/usr/sbin:/usr/bin:/sbin:/bin'; who = os.environ.get('PKEXEC_UID') or os.environ.get('SUDO_UID')
+        if not who: print('Started without pkexec.', file=sys.stderr); return 1
+        os.environ['SUDO_UID'], os.environ['SUDO_GID'] = who, str(pwd.getpwuid(int(who)).pw_gid)
+    signal.signal(signal.SIGPIPE, signal.SIG_IGN); signal.signal(signal.SIGHUP, signal.SIG_IGN); Helper(ports, project).main(); return 0
+
+
+if __name__ == '__main__': sys.exit(main())

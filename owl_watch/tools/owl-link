@@ -1,0 +1,1019 @@
+#!/usr/bin/env python3
+"""owl-link: puts music, audiobooks and calendars from a folder of this computer on the watch. Linux, Python 3.8 or newer, nothing else.
+
+  tools/owl-link install            from now on the computer notices the watch by itself (no root, only for you)
+  tools/owl-link remove             takes that away again
+  tools/owl-link status             which watches are connected, what is waiting
+  tools/owl-link sync --dry-run     shows what would happen, changes nothing
+  tools/owl-link sync               copies what is new, asks before anything is removed
+  tools/owl-link auswahl            what goes on which watch
+
+How the watch is noticed: a small service of systemd for this user runs "owl-link watch". It sleeps on the event socket of the kernel
+(netlink, KOBJECT_UEVENT), the same source that udev uses. Reasons: reading it needs no root, no rule in /etc and no second process like
+udevadm monitor, and it costs nothing while no cable moves. A systemd device unit would need the name of the disk, and this name contains
+the serial number of the watch, which is most likely its IMEI (stock/notes/usb.md).
+
+Safety, each point has a test in test_owl_link.py:
+  * A drive is the watch only if USB numbers, size, partition and file system fit (devices(), mountpoint()). 0e8d:0003 is never touched.
+  * Everything on the watch goes through the class Drive. It holds the folder OWL open and cannot name a file outside of it. If the watch
+    is unplugged its calls fail, they never land in a folder of the computer.
+  * Only files that owl-link has written itself are replaced or removed (list OWL/owl-link.json), removed only after a question or with
+    --aufraeumen.
+  * The name of the watch goes to the screen and to files in the home folder of the user, never to the journal of the system.
+
+OWL_LINK_SYS and OWL_LINK_MOUNTINFO replace /sys and /proc/self/mountinfo, for the tests.
+"""
+import argparse, collections, contextlib, ctypes, errno, fcntl, glob, hashlib, json, os, re, secrets, shutil, socket, subprocess, sys, time, unicodedata
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+HOERBUCH = os.path.join(HERE, 'hoerbuch.py')
+SYS, MOUNTINFO = os.environ.get('OWL_LINK_SYS', '/sys'), os.environ.get('OWL_LINK_MOUNTINFO', '/proc/self/mountinfo')
+
+USB = ('0e8d', '0002')                          # the original software as a disk. 0003 is the loader and also its serial port
+BLOCKS = (973000, 993000)                       # 983040 blocks of 512 bytes were read from the chip (docs/HARDWARE.md), 1 percent of room
+FOLDERS = {'Musik': 'HOEREN', 'Hörbücher': 'HOEREN', 'Kalender': 'KALENDER', 'Inhalt': 'INHALT'}      # on the computer: in OWL on the watch
+CHOICE = ('Musik', 'Hörbücher')                 # each watch has its own choice of these and its own HOEREN/LISTE.BIN, the rest goes on every watch
+AUDIO = ('.mp3', '.m4a', '.m4b', '.ogg', '.oga', '.opus', '.wav', '.flac')                             # what tools/hoerbuch.py reads
+INDEX, SONGS = 'HOEREN/LISTE.BIN', 90           # single songs become one album for each 90 of them, the watch has room for 99 chapters and 24 books
+MARK, LIST, SPARE, TEMP, SELF = 'uhr.txt', 'owl-link.json', 'owl-link.alt', 'owl-link.tmp', 'owl-link'
+NAME_MAX = 12
+RESERVE = 10 << 20                              # stays free for photos, recordings and settings of the watch
+UNIT = 'owl-link.service'
+
+
+class Fail(Exception):
+    """ends the work with a sentence for the family"""
+
+
+class SourceError(Exception):
+    """a file of the computer could not be read, the others go on"""
+
+
+def home(*p): return os.path.join(os.path.expanduser('~'), *p)
+def state_dir(): return os.path.join(os.environ.get('XDG_STATE_HOME') or home('.local', 'state'), SELF)
+def cache_dir(): return os.path.join(os.environ.get('XDG_CACHE_HOME') or home('.cache'), SELF)
+def unit_file(): return os.path.join(os.environ.get('XDG_CONFIG_HOME') or home('.config'), 'systemd', 'user', UNIT)
+def mb(n): return f'{n / 1e6:.0f} MB' if n >= 1e6 or n == 0 else 'weniger als 1 MB'
+def many(n, one, more): return f'{n} {one if n == 1 else more}'
+
+
+def slurp(path):
+    try:
+        with open(path, encoding='utf-8', errors='surrogateescape') as f:
+            return f.read().strip()
+    except OSError:
+        return ''
+
+
+@contextlib.contextmanager
+def computer():
+    """an error in here is one of the computer, nobody shall blame the watch"""
+    try:
+        yield
+    except OSError as e:
+        raise Fail(f'Auf dem Computer ging etwas nicht: {e.strerror} ({e.filename}). Die Uhr ist unverändert.') from None
+
+
+@computer()
+def save(path, text):
+    """a file on the computer, whole or not at all, readable only for the user"""
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    tmp = f'{path}.neu'
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w', encoding='utf-8') as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+# ---------- talking to people ----------
+
+def in_journal():
+    """is our output the journal of the system? Then nothing may be printed, it lies outside of the home folder"""
+    try:
+        s = os.fstat(1)
+        return os.environ.get('JOURNAL_STREAM') == f'{s.st_dev}:{s.st_ino}'
+    except OSError:
+        return True
+
+
+class People:
+    def __init__(self, service=False, trace=True):
+        self.service, self.quiet, self.trace = service, in_journal(), trace
+
+    def log(self, text):
+        if not self.trace:
+            return
+        path = os.path.join(state_dir(), 'log.txt')
+        with contextlib.suppress(OSError):
+            os.makedirs(state_dir(), mode=0o700, exist_ok=True)
+            if os.path.exists(path) and os.path.getsize(path) > 200000:
+                os.replace(path, path + '.alt')
+            with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), 'a', encoding='utf-8') as f:
+                f.write(time.strftime('%Y-%m-%d %H:%M:%S ') + text.replace('\n', ' / ') + '\n')
+
+    def say(self, text):
+        self.log(text)
+        if not self.quiet:
+            print(text, flush=True)
+
+    def tell(self, title, body=''):
+        """the service shows a message on the desktop, everybody else reads it in the terminal"""
+        both = title + ('' if not body else ' ' if title[-1:] in '.!' else ', ') + body
+        if not self.service:
+            return self.say(both)
+        self.log(both)
+        plain = body.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')        # the body may hold markup, the title not
+        if run('notify-send', '-a', 'Owl Watch', '--', title, plain)[0]:
+            q = lambda s: '"' + s.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n') + '"'
+            run('gdbus', 'call', '--session', '--dest', 'org.freedesktop.Notifications', '--object-path', '/org/freedesktop/Notifications',
+                '--method', 'org.freedesktop.Notifications.Notify', '"Owl Watch"', '0', '""', q(title), q(plain), '[]', '{}', '8000')
+
+    def yes(self, question):
+        if self.service:
+            return run('zenity', '--question', '--no-markup', '--title=Owl Watch', '--timeout=600', f'--text={question}', wait=None)[0] == 0
+        return sys.stdin.isatty() and input(f'{question} [j/n] ').strip().lower() in ('j', 'ja')
+
+    def ask(self, question):
+        if self.service:
+            code, out = run('zenity', '--entry', '--title=Owl Watch', '--timeout=600', f'--text={question}', wait=None)
+            return out.strip() if code == 0 else ''
+        return input(f'{question} ').strip() if sys.stdin.isatty() else ''
+
+
+def run(*cmd, wait=60, env=None):
+    """exit code and output, 127 if the program is not there"""
+    try:
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=wait, env=env)
+        return r.returncode, r.stdout.decode('utf-8', 'replace')
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 127, str(e)
+
+
+# ---------- finding the watch ----------
+
+Device = collections.namedtuple('Device', 'disk part number plug blocks problem')
+
+
+def devices():
+    """All disks with the USB numbers of the watch. problem says why one of them is not taken, it is empty for a good one"""
+    out = []
+    for link in sorted(glob.glob(f'{SYS}/block/sd*')):
+        real = usb = os.path.realpath(link)
+        while usb not in ('/', '') and not os.path.exists(f'{usb}/idVendor'):
+            usb = os.path.dirname(usb)
+        if (slurp(f'{usb}/idVendor').lower(), slurp(f'{usb}/idProduct').lower()) != USB:
+            continue
+        disk, blocks = os.path.basename(real), int(slurp(f'{real}/size') or 0)
+        parts = sorted(d for d in os.listdir(real) if os.path.exists(f'{real}/{d}/partition'))
+        problem = ('das Laufwerk ist noch nicht bereit' if not blocks else
+                   f'die Größe passt nicht zu dieser Uhr ({mb(blocks * 512)})' if not BLOCKS[0] <= blocks <= BLOCKS[1] else
+                   f'es hat {len(parts)} Bereiche statt einem' if len(parts) != 1 else '')
+        part = parts[0] if parts else disk
+        out.append(Device(disk, part, slurp(f'{real}/{part}/dev'), f"{slurp(f'{usb}/busnum')}-{slurp(f'{usb}/devnum')}-{disk}", blocks, problem))
+    return out
+
+
+def mountpoint(dev):
+    """(folder, writable) if this partition is mounted as FAT, else None"""
+    for line in slurp(MOUNTINFO).split('\n'):
+        left, _, right = line.partition(' - ')
+        f, g = left.split(' '), right.split(' ')
+        if len(f) > 5 and len(g) > 1 and f[2] == dev.number and f[3] == '/' and g[0] == 'vfat' and g[1] == f'/dev/{dev.part}':
+            path = re.sub(rb'\\([0-7]{3})', lambda m: bytes([int(m[1], 8)]), os.fsencode(f[4]))
+            return os.fsdecode(path), 'rw' in f[5].split(',')
+    return None
+
+
+def mounted(dev, wait, readonly=False):
+    """Waits for the desktop to mount the drive, then asks udisks to do it. Neither needs root. Returns (folder, was it us)"""
+    end, asked = time.monotonic() + wait, False
+    while True:
+        m = mountpoint(dev)
+        if m and (m[1] or readonly):
+            return m[0], asked
+        if m:
+            raise Fail('Das Laufwerk der Uhr ist schreibgeschützt eingehängt. Zieh die Uhr ab, warte kurz und stecke sie wieder an.')
+        if not still_there(dev):
+            raise Fail('Die Uhr ist nicht mehr da.')
+        if time.monotonic() >= end:
+            if asked:
+                raise Fail('Die Uhr ist angesteckt, aber ihr Laufwerk ließ sich nicht öffnen.')
+            asked, end = True, time.monotonic() + 5
+            run('udisksctl', 'mount', '--no-user-interaction', *(['-o', 'ro'] if readonly else []), '-b', f'/dev/{dev.part}')
+            continue
+        time.sleep(0.2)
+
+
+def still_there(dev): return any(d.plug == dev.plug for d in devices())
+
+
+# ---------- the drive ----------
+
+class Drive:
+    """The folder OWL of one watch. The only code that touches the watch. Paths are relative to OWL, with /"""
+
+    def __init__(self, root, number='', readonly=False):
+        self.readonly, self.top = readonly, os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        s = os.fstat(self.top)
+        if number and number != f'{os.major(s.st_dev)}:{os.minor(s.st_dev)}':
+            os.close(self.top)
+            raise Fail('Das Laufwerk der Uhr ist gerade verschwunden.')
+        self.owl = next((n for n in os.listdir(self.top) if n.casefold() == 'owl'), 'OWL')      # FAT does not care, the firmware writes owl
+
+    # these few functions do the real work, the tests replace them with a FAT16 image
+    def _dir(self, parts, make=False):
+        """opens a folder step by step from OWL on, never through a link"""
+        fd = os.dup(self.top)
+        try:
+            for p in [self.owl, *parts]:
+                if make and not self.readonly:
+                    with contextlib.suppress(FileExistsError):
+                        os.mkdir(p, 0o755, dir_fd=fd)
+                new = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+                os.close(fd)
+                fd = new
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+    @contextlib.contextmanager
+    def _at(self, rel, make=False):
+        parts = rel.split('/')
+        if any(p in ('', '.', '..') or '\\' in p or '\0' in p for p in parts):
+            raise ValueError(f'not a path inside of OWL: {rel!r}')
+        fd = self._dir(parts[:-1], make)
+        try:
+            yield fd, parts[-1]
+        finally:
+            os.close(fd)
+
+    def _open(self, rel):
+        with self._at(rel) as (d, n):
+            return open(os.open(n, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=d), 'rb')
+
+    def _create(self, rel, chunks):
+        with self._at(rel, True) as (d, n), open(os.open(n, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=d), 'wb') as f:
+            for c in chunks:
+                f.write(c)
+            f.flush()
+            os.fsync(f.fileno())
+            os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)      # so that the check afterwards reads the watch, not our memory
+
+    def _rename(self, a, b):
+        with self._at(a) as (d, n), self._at(b, True) as (e, m):
+            os.replace(n, m, src_dir_fd=d, dst_dir_fd=e)
+            os.fsync(e)
+
+    def _unlink(self, rel):
+        with self._at(rel) as (d, n):
+            os.unlink(n, dir_fd=d)
+
+    def _rmdir(self, rel):
+        with self._at(rel) as (d, n):
+            os.rmdir(n, dir_fd=d)
+
+    def _walk(self, parts=()):
+        try:
+            fd = self._dir(parts)
+        except FileNotFoundError:
+            return
+        try:
+            for e in sorted(os.scandir(fd), key=lambda e: e.name):
+                if e.is_dir(follow_symlinks=False):
+                    yield from self._walk((*parts, e.name))
+                elif e.is_file(follow_symlinks=False):
+                    yield '/'.join((*parts, e.name)), os.stat(e.name, dir_fd=fd, follow_symlinks=False).st_size
+        finally:
+            os.close(fd)
+
+    def free(self):
+        """(free bytes, smallest piece that a file takes)"""
+        v = os.fstatvfs(self.top)
+        return v.f_bavail * v.f_frsize, v.f_frsize
+
+    def flush(self):
+        try:
+            if ctypes.CDLL(None, use_errno=True).syncfs(self.top):
+                raise OSError(ctypes.get_errno(), 'syncfs')
+        except AttributeError:
+            os.sync()
+
+    def close(self):
+        if self.top >= 0:
+            os.close(self.top)
+            self.top = -1
+
+    # from here on nothing knows what kind of drive it is
+    def _may_write(self):
+        if self.readonly:
+            raise PermissionError(errno.EROFS, 'only looking')
+
+    def files(self): return dict(self._walk())
+
+    def read(self, rel, most=1 << 24):
+        try:
+            with self._open(rel) as f:
+                return f.read(most)
+        except FileNotFoundError:
+            return None
+
+    def sum(self, rel):
+        h = hashlib.sha256()
+        with self._open(rel) as f:
+            for c in iter(lambda: f.read(1 << 18), b''):
+                h.update(c)
+        return h.hexdigest()
+
+    def put(self, rel, chunks):
+        """writes under another name, reads it back, compares, and only then gives it the right name. Returns the checksum"""
+        self._may_write()
+        h = hashlib.sha256()
+
+        def counted():
+            for c in chunks:
+                h.update(c)
+                yield c
+        self.clean()
+        try:
+            self._create(TEMP, counted())
+            if self.sum(TEMP) != h.hexdigest():
+                raise Fail('Eine Datei kam nicht richtig auf der Uhr an. Bitte die Uhr neu anstecken und noch einmal versuchen.')
+        except BaseException:
+            with contextlib.suppress(OSError):
+                self.clean()
+            raise
+        self._rename(TEMP, rel)
+        return h.hexdigest()
+
+    def clean(self):
+        """removes what an interrupted copy has left"""
+        self._may_write()
+        with contextlib.suppress(FileNotFoundError):
+            self._unlink(TEMP)
+
+    def remove(self, rel):
+        self._may_write()
+        self._unlink(rel)
+        while (rel := os.path.dirname(rel)).count('/'):         # folders that are empty now, but never Musik, Buecher and so on
+            try:
+                self._rmdir(rel)
+            except OSError:
+                break
+
+
+# ---------- which watch is it ----------
+
+def clean_name(s):
+    s = ''.join(c for c in unicodedata.normalize('NFC', s) if c.isprintable())
+    return ' '.join(s.split())[:NAME_MAX].strip()
+
+
+def read_mark(drive):
+    """OWL/uhr.txt as a dictionary (stock/notes/usb.md), empty if it is missing or something else"""
+    text = (drive.read(MARK, 4096) or b'').decode('utf-8-sig', 'replace')
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    if not lines or lines[0] != 'OWL-UHR':
+        return {}
+    m = {k.strip(): v.strip() for k, s, v in (l.partition('=') for l in lines[1:]) if s}
+    m['name'] = clean_name(m.get('name', ''))
+    if not re.fullmatch('[0-9a-f]{16}', m.get('nummer', '')):
+        m.pop('nummer', None)
+    return m
+
+
+def write_mark(drive, mark):
+    m = {'version': '1', **mark}
+    drive.put(MARK, [('OWL-UHR\r\n' + ''.join(f'{k}={v}\r\n' for k, v in m.items())).encode()])
+
+
+class Choice:
+    """What goes on one watch: a text file for people, OwlWatch/Uhren/NAME.txt. The number in it says which watch is meant"""
+    HEAD = ('# Was auf diese Uhr kommt. Vor jedem Buch und jedem Lied steht ja oder nein.',
+            '# neu = ja heißt: was neu in Musik oder Hörbücher liegt, kommt von selbst dazu.')
+
+    def __init__(self, base, number, name, path=None):
+        self.folder, self.number, self.name, self.path, self.new, self.items = os.path.join(base, 'Uhren'), number, name, path, True, {}
+
+    @classmethod
+    def all(cls, base):
+        out = []
+        for p in sorted(glob.glob(os.path.join(glob.escape(os.path.join(base, 'Uhren')), '*.txt'))):
+            c = cls(base, '', os.path.basename(p)[:-4], p)
+            for l in slurp(p).splitlines():
+                k, s, v = (x.strip() for x in l.partition('='))
+                word, _, item = l.strip().partition(' ')
+                if s and k in ('nummer', 'name', 'neu'):
+                    setattr(c, {'nummer': 'number', 'name': 'name', 'neu': 'new'}[k], v == 'ja' if k == 'neu' else v)
+                elif word.lower() in ('ja', 'nein') and item.strip():
+                    c.items[unicodedata.normalize('NFC', item.strip())] = word.lower() == 'ja'
+            if c.number:
+                out.append(c)
+        return out
+
+    def wants(self, item): return self.items.get(item, self.new)
+
+    def save(self):
+        """also follows a new name of the watch"""
+        want, n = os.path.join(self.folder, fat_name(self.name)), 1
+        while (p := f'{want}.txt' if n == 1 else f'{want} {n}.txt') != self.path and os.path.exists(p):
+            n += 1
+        rows = [f"{'ja  ' if v else 'nein'} {k}" for k, v in sorted(self.items.items())]
+        save(p, '\n'.join([*self.HEAD, f'name = {self.name}', f'nummer = {self.number}', f"neu = {'ja' if self.new else 'nein'}", '', *rows]) + '\n')
+        if self.path and self.path != p:
+            os.unlink(self.path)
+        self.path = p
+
+
+def meet(drive, base, people, name='', dry=False):
+    """Finds out which watch this is. At the first use it asks, only then the first file is written. Returns its Choice, None if nobody agrees"""
+    mark = read_mark(drive)
+    known = next((c for c in Choice.all(base) if c.number == mark.get('nummer')), None)
+    if known and mark['name']:
+        if known.name != mark['name'] and not dry:
+            known.name = mark['name']
+            known.save()
+        return known
+    if dry:
+        return known or Choice(base, '', mark.get('name', ''))
+    if mark.get('name') and mark.get('nummer'):
+        if not name and not people.yes(f"Die Uhr von {mark['name']} ist neu an diesem Computer.\nSollen Musik und Hörbücher aus {base} darauf kommen?"):
+            return None
+    else:
+        if not name and not known and not mark and not people.yes(
+                'Hier steckt ein Laufwerk, das aussieht wie eure Uhr, aber Owl Watch hat es noch nie gesehen.\n'
+                'Ist das die Uhr? Ich lege darauf nur einen Ordner mit dem Namen OWL an. Alles andere bleibt, wie es ist.'):
+            return None
+        name = clean_name(name or mark.get('name', '') or people.ask(f'Wie heißt die Uhr? (höchstens {NAME_MAX} Zeichen)'))
+        if not name:
+            return known
+        mark = {**mark, 'name': name, 'nummer': mark.get('nummer') or secrets.token_hex(8)}
+        write_mark(drive, mark)
+    c = known or Choice(base, mark['nummer'], mark['name'])
+    c.name = mark['name']
+    c.save()
+    return c
+
+
+# ---------- the folder on the computer ----------
+
+Source = collections.namedtuple('Source', 'path size sign item')                # sign changes when the file changes
+
+
+def fat_name(s):
+    """a name that FAT and the watch can store. Umlauts are fine, they are written as one letter"""
+    s = ''.join('_' if c in '<>:"/\\|?*' or ord(c) < 32 or ord(c) == 127 or ord(c) > 0xFFFF else c for c in unicodedata.normalize('NFC', s)).strip().rstrip('. ')
+    root, dot = os.path.splitext(s)
+    return (root[:100 - len(dot)].rstrip('. ') + dot if len(s) > 100 else s) or '_'
+
+
+def tree(top, prefix='', seen=()):
+    """(path below top, full path, size, time of change) of all files, without hidden and half finished ones"""
+    real = os.path.realpath(top)
+    if real in seen:
+        return
+    for n in sorted(os.listdir(top)):
+        p = os.path.join(top, n)
+        if n[0] in '.~' or n.lower().endswith(('.tmp', '.part', '.crdownload', '.neu')) or n.lower() in ('thumbs.db', 'desktop.ini'):
+            continue
+        if os.path.isdir(p):
+            yield from tree(p, f'{prefix}{n}/', (*seen, real))
+        elif os.path.isfile(p):
+            s = os.stat(p)
+            yield prefix + n, p, s.st_size, s.st_mtime_ns
+
+
+def prepare(target, source=None):
+    """The only place that knows the command line of tools/hoerbuch.py. Makes a folder for the watch out of one book or album: target/NAME/001.MP3
+    and so on. Without source it writes target/LISTE.BIN about the books that lie in target. Returns exit code and output"""
+    env = {**os.environ, 'PYTHONPATH': os.pathsep.join(p for p in (os.environ.get('PYTHONPATH'), home('ffm')) if p)}       # its advice for ffmpeg without root
+    return run(sys.executable, HOERBUCH, *([source] if source else []), '--ziel', target, wait=None, env=env)
+
+
+class Folder:
+    """~/OwlWatch. wanted() says what should be on a watch"""
+
+    @computer()
+    def __init__(self, base, people, dry):
+        self.base, self.people, self.dry = base, people, dry
+        self.errors, self.later, self.skipped = [], [], set()        # later: [(item, bytes)], skipped: things we cannot judge now
+        self.tool = file_sum(HOERBUCH) if os.path.exists(HOERBUCH) else ''
+        self.kinds = [k for k in FOLDERS if os.path.isdir(os.path.join(base, k))]
+        if not dry:
+            for k in FOLDERS:
+                os.makedirs(os.path.join(base, k), exist_ok=True)
+
+    def items(self, kind):
+        """{name of the book, album or song: [files]}, the first level of the folder"""
+        out = {}
+        if kind in self.kinds:
+            for rel, *rest in tree(os.path.join(self.base, kind)):
+                out.setdefault(rel.split('/')[0], []).append((rel, *rest))
+        return {k: v for k, v in out.items() if kind not in CHOICE or any(f[0].lower().endswith(AUDIO) for f in v)}
+
+    def cached(self, what, item, work):
+        """Runs hoerbuch.py once for each state of the source and keeps the result. work(folder) does it. Returns the folder or None"""
+        out = os.path.join(cache_dir(), hashlib.sha256(json.dumps([what, self.tool]).encode()).hexdigest()[:24])
+        if not os.path.isdir(out):
+            if not self.tool:
+                return self.errors.append(f'{item}: tools/hoerbuch.py fehlt, damit wird es für die Uhr umgewandelt')
+            if self.dry:
+                return None
+            shutil.rmtree(out + '.neu', ignore_errors=True)
+            os.makedirs(out + '.neu', mode=0o700)
+            code, text = work(out + '.neu')
+            if code:
+                shutil.rmtree(out + '.neu', ignore_errors=True)
+                self.people.log(f'hoerbuch.py: {code} {text[-600:]}')
+                lines = text.strip().splitlines() or ['ließ sich nicht umwandeln']
+                return self.errors.append(f"{item}: {lines[-1 if lines[0].startswith('Traceback') else 0].rstrip('.')}")
+            self.errors += [l for l in text.splitlines() if l.startswith('Auf die Uhr passen')]
+            os.rename(out + '.neu', out)
+        if not self.dry:
+            os.utime(out)
+        return out
+
+    def book(self, books, item, files, source=None):
+        """one item of Musik or Hörbücher: adds {name of the folder on the watch: (folder, item)}"""
+        def work(new):
+            self.people.say(f'{item} wird für die Uhr vorbereitet, das kann dauern.')
+            if source:
+                return prepare(new, source)
+            album = os.path.join(new, '.quelle', item.split('/')[1])        # single songs: a folder with links to them
+            os.makedirs(album)
+            for rel, path, _, _ in files:
+                os.symlink(path, os.path.join(album, rel))
+            return prepare(new, album)
+        n = len(self.errors)
+        out = self.cached([item, [(r, s, t) for r, _, s, t in files]], item, work)
+        if not out:
+            self.skipped.add(item)
+            if len(self.errors) == n:
+                self.later.append((item, sum(f[2] for f in files)))
+            return
+        for d in sorted(os.listdir(out)):
+            if d[0] != '.' and os.path.isdir(os.path.join(out, d)):
+                if d in books:
+                    self.errors.append(f'{item}: heißt genauso wie {books[d][1]}, eines davon bitte umbenennen')
+                else:
+                    books[d] = os.path.join(out, d), item
+
+    @computer()
+    def wanted(self, choice, old):
+        """{path on the watch in small letters: (path on the watch, Source)}. old is the list of what owl-link has put there"""
+        out, chosen, books, songs = {}, dict(choice.items), {}, []
+
+        def add(rel, path, size, sign, item):
+            rel = '/'.join(fat_name(p) for p in rel.split('/'))
+            root, dot = os.path.splitext(rel)
+            n = 1
+            while rel.casefold() in out:
+                n += 1
+                rel = f'{root} ({n}){dot}'
+            if len(rel) > 230:                                  # the original software has room for 260 letters
+                return self.errors.append(f'{item}: der Name ist zu lang')
+            out[rel.casefold()] = rel, Source(path, size, sign, item)
+        for kind in FOLDERS:
+            for first, files in self.items(kind).items():
+                item = unicodedata.normalize('NFC', f'{kind}/{first}')
+                if kind not in CHOICE:
+                    for rel, path, size, t in files:
+                        add(f'{FOLDERS[kind]}/{rel}', path, size, f'{size}-{t}', item)
+                elif chosen.setdefault(item, choice.new):
+                    if kind == 'Musik' and files[0][0] == first:
+                        songs += files
+                    else:
+                        self.book(books, item, files, os.path.join(self.base, kind, first))
+        for i in range(0, len(songs), SONGS):
+            self.book(books, 'Musik/Musik' + (f' {i // SONGS + 1}' if i else ''), songs[i:i + SONGS])
+        for name, (folder, item) in books.items():
+            for rel, path, size, t in tree(folder):
+                add(f'HOEREN/{name}/{rel}', path, size, f'{os.path.basename(os.path.dirname(folder))}-{size}-{t}', item)
+        if any(e['teil'] in self.skipped for e in old.values()):
+            pass                                                # a book on the watch could not be made again: the old list still knows it
+        elif books or INDEX in old:
+            def work(new):
+                for name, (folder, _) in books.items():
+                    os.symlink(folder, os.path.join(new, name))
+                return prepare(new)
+            made = self.cached(['Liste', sorted(b for b, _ in books.values())], 'Die Liste der Bücher', work)
+            if made:
+                index = os.path.join(made, 'LISTE.BIN')
+                add(INDEX, index, os.path.getsize(index), os.path.basename(made), 'Liste')
+        if chosen != choice.items:
+            choice.items = chosen
+            if not self.dry:
+                choice.save()
+        return out
+
+    def tidy_cache(self):
+        """throws away what no watch has needed for 30 days"""
+        for d in glob.glob(os.path.join(glob.escape(cache_dir()), '*')):
+            with contextlib.suppress(OSError):
+                if time.time() - os.stat(d).st_mtime > 30 * 86400:
+                    shutil.rmtree(d)
+
+
+def pieces(path):
+    try:
+        with open(path, 'rb') as f:
+            while c := f.read(1 << 18):
+                yield c
+    except OSError as e:
+        raise SourceError(e.strerror) from e
+
+
+def file_sum(path):
+    h = hashlib.sha256()
+    for c in pieces(path):
+        h.update(c)
+    return h.hexdigest()
+
+
+# ---------- comparing and copying ----------
+
+class Plan:
+    def __init__(self, drive, folder, choice, thorough=False):
+        self.drive, self.folder = drive, folder
+        self.list, self.good = {}, LIST
+        for name in (LIST, SPARE):                              # replacing a file on FAT is two steps, a pulled cable in between can cost one of the two
+            with contextlib.suppress(ValueError, KeyError, TypeError, AttributeError):
+                self.list = {k: {'groesse': v['groesse'], 'sha256': v['sha256'], 'zeichen': v['zeichen'], 'teil': str(v['teil'])}
+                             for k, v in json.loads(drive.read(name) or '{}')['dateien'].items()}
+                self.good = name
+                break
+        there = {k.casefold(): (k, s) for k, s in drive.files().items()}
+        self.wanted = folder.wanted(choice, self.list)
+        self.copy, self.gone, self.foreign, self.fine, self.changed = [], [], [], 0, self.good != LIST
+        mine = {k.casefold(): (k, v) for k, v in self.list.items()}
+        for key, (rel, src) in self.wanted.items():
+            have, entry = there.get(key), mine.get(key, (None, None))[1]
+            if have and (same := self.same(have, entry, src, thorough)):
+                self.fine += 1
+                if same != entry:
+                    self.list.pop(mine[key][0], None) if key in mine else None
+                    self.list[have[0]], self.changed = same, True
+            elif have and not entry:
+                self.foreign.append(have[0])                    # somebody else has put it there, it is not ours to replace
+            else:
+                self.copy.append((rel, src))
+        self.copy.sort(key=lambda c: c[0] == INDEX)             # the list of the books comes last, when all books are there
+        for key, (rel, e) in mine.items():
+            if key in self.wanted or e['teil'].split('/')[0] not in folder.kinds or e['teil'] in folder.skipped:
+                continue                                        # a whole folder is missing on the computer, or hoerbuch.py did not work: no reason to remove
+            if key not in there:
+                del self.list[rel]
+                self.changed = True
+            elif there[key][1] == e['groesse']:
+                self.gone.append(there[key])
+            else:
+                self.foreign.append(there[key][0])
+
+    def same(self, have, entry, src, thorough):
+        """the entry for the list if the file on the watch is already the right one, else None"""
+        if have[1] != src.size or entry and entry['groesse'] != have[1]:
+            return None
+        new = {'groesse': src.size, 'zeichen': src.sign, 'teil': src.item}
+        if entry and entry['zeichen'] == src.sign:
+            return {**new, 'sha256': entry['sha256']} if not thorough or self.drive.sum(have[0]) == entry['sha256'] else None
+        try:
+            h = file_sum(src.path)
+        except SourceError:
+            return None
+        return {**new, 'sha256': h} if h == (entry['sha256'] if entry and entry['sha256'] and not thorough else self.drive.sum(have[0])) else None
+
+    def need(self):
+        piece = self.drive.free()[1]
+        return sum(-(-s.size // piece) * piece for _, s in self.copy) + piece * len({os.path.dirname(r) for r, _ in self.copy})
+
+    def write_list(self):
+        text = json.dumps({'version': 1, 'dateien': self.list}, ensure_ascii=False, indent=0, sort_keys=True).encode()
+        for name in sorted((LIST, SPARE), key=lambda n: n == self.good):        # the good one last, so that one of them is always whole
+            self.drive.put(name, [text])
+        self.good = LIST
+
+
+def synchronise(drive, base, people, choice, dry=False, tidy=False, thorough=False, brief=False):
+    """Returns (did all go well, sentence for the family)"""
+    folder = Folder(base, people, dry)
+    if not dry:
+        drive.clean()
+    plan = Plan(drive, folder, choice, thorough)
+    size = sum(s.size for _, s in plan.copy)
+    if dry and not brief:
+        for rel, s in plan.copy:
+            people.say(f'  neu auf die Uhr: {rel} ({mb(s.size)})')
+        for item, s in folder.later:
+            people.say(f'  wird erst vorbereitet, dann kopiert: {item} (jetzt {mb(s)})')
+        for rel, _ in plan.gone:
+            people.say(f'  nicht mehr ausgewählt, wird nur nach einer Frage gelöscht: {rel}')
+    if INDEX in plan.foreign and not dry and (tidy or people.yes('Auf der Uhr liegt schon eine Liste mit Büchern, die jemand von Hand kopiert hat.\n'
+                                              'Soll sie durch eure Auswahl ersetzt werden? Die Bücher selbst bleiben auf der Uhr, sind dort aber nicht mehr zu sehen.')):
+        plan.foreign.remove(INDEX)
+        plan.copy.append(plan.wanted[INDEX.casefold()])
+    for rel in plan.foreign if not brief else ():
+        people.say(f'  {rel} auf der Uhr ist nicht die Datei von owl-link. Sie bleibt, wie sie ist.')
+    free, need, room = drive.free()[0], plan.need() if plan.copy else 0, sum(s for _, s in plan.gone)
+    if dry:
+        for e in folder.errors if not brief else ():
+            people.say(f'  {e}')
+        short = need + RESERVE - free
+        return not folder.errors, (f"{many(len(plan.copy), 'Datei', 'Dateien')} neu ({mb(size)}), {many(len(plan.gone), 'Datei', 'Dateien')} zum Aufräumen, "
+                                   f'{plan.fine} schon da. Frei: {mb(free)}.' + (f' Es fehlen {mb(short)}.' if plan.copy and short > 0 else '') + ' Nichts wurde geändert.')
+    removed = done = 0
+    if plan.gone:
+        names = '\n'.join(f'  {r}' for r, _ in plan.gone[:15]) + (f'\n  und {len(plan.gone) - 15} weitere' if len(plan.gone) > 15 else '')
+        if tidy or not people.service and people.yes(f'Das ist nicht mehr ausgewählt, liegt aber noch auf der Uhr:\n{names}\nVon der Uhr löschen?'):
+            for rel, _ in plan.gone:
+                drive.remove(rel)
+                plan.list.pop(next(k for k in plan.list if k.casefold() == rel.casefold()))
+                plan.changed, removed = True, removed + 1
+            free = drive.free()[0]
+    problem = ''
+    if plan.copy and need + RESERVE > free:
+        problem = (f'Auf der Uhr ist zu wenig Platz: gebraucht werden {mb(need + RESERVE)}, frei sind {mb(free)}. Nichts wurde kopiert. '
+                   f'Setze in {choice.path} etwas auf nein' + (f" oder räume auf mit: owl-link sync --aufraeumen (macht {mb(room)} frei)." if plan.gone and not removed else '.'))
+        plan.copy = []
+    try:
+        if plan.copy:                                           # announced first: if the cable comes out, the files are known as ours and can be removed later
+            known = {k.casefold() for k in plan.list}
+            plan.list.update({r: {'groesse': s.size, 'sha256': '', 'zeichen': '', 'teil': s.item} for r, s in plan.copy if r.casefold() not in known})
+            plan.write_list()
+        for i, (rel, src) in enumerate(plan.copy, 1):
+            people.say(f'  [{i}/{len(plan.copy)}] {rel} ({mb(src.size)})')
+            try:
+                h, n = None, 0
+
+                def counted():
+                    nonlocal n
+                    for c in pieces(src.path):
+                        n += len(c)
+                        yield c
+                h = drive.put(rel, counted())
+            except SourceError as e:
+                folder.errors.append(f'{src.item}: ließ sich nicht lesen ({e})')
+                continue
+            for k in [k for k in plan.list if k.casefold() == rel.casefold()]:
+                del plan.list[k]
+            plan.list[rel], plan.changed, done = {'groesse': n, 'sha256': h, 'zeichen': src.sign, 'teil': src.item}, True, done + 1
+    finally:
+        if plan.changed:
+            with contextlib.suppress(OSError, Fail) if sys.exc_info()[0] else contextlib.nullcontext():      # the first reason counts
+                plan.write_list()
+    drive.flush()
+    folder.tidy_cache()
+    for e in folder.errors:
+        people.say(f'  {e}')
+    parts = [many(done, 'Datei', 'Dateien') + ' kopiert'] if done else []
+    parts += [many(removed, 'Datei', 'Dateien') + ' gelöscht'] if removed else []
+    text = problem or ', '.join(parts) + '.' if problem or parts else 'Nichts Neues kopiert.' if folder.errors else 'Alles ist schon auf der Uhr.'
+    if folder.errors:
+        text += f" {many(len(folder.errors), 'Sache', 'Sachen')} ging{'en' if len(folder.errors) > 1 else ''} nicht: {folder.errors[0]}."
+    if plan.gone and not removed and not problem:
+        text += f" {many(len(plan.gone), 'Datei ist', 'Dateien sind')} nicht mehr ausgewählt und noch auf der Uhr (owl-link sync --aufraeumen)."
+    return not folder.errors and not problem, text
+
+
+@contextlib.contextmanager
+def only_one():
+    """the service and a sync by hand must not work at the same time"""
+    os.makedirs(state_dir(), mode=0o700, exist_ok=True)
+    with open(os.path.join(state_dir(), 'lock'), 'w') as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Fail('owl-link arbeitet gerade schon. Warte auf die Meldung und versuche es dann noch einmal.') from None
+        yield
+
+
+def handle(dev, base, people, wait=8, name='', dry=False, tidy=False, thorough=False, keep=False, only=''):
+    """One watch from the plug to the last sentence. Returns True if all went well"""
+    path, ours = mounted(dev, wait, dry)
+    try:
+        drive = Drive(path, dev.number, readonly=dry)
+    except OSError:
+        raise Fail('Das Laufwerk der Uhr ist gerade verschwunden.') from None
+    good = done = None
+    try:
+        mark = read_mark(drive)
+        if only and mark.get('name', '').casefold() != only.casefold():
+            return True
+        people.tell(f"Uhr von {mark['name']} ist verbunden" if mark.get('name') else 'Owl Watch ist verbunden', f'{mb(drive.free()[0])} frei')
+        choice = meet(drive, base, people, name, dry)
+        if choice is None:
+            people.tell('Diese Uhr kenne ich noch nicht', 'Ich habe nichts auf ihr geändert. Zum Einrichten im Terminal: owl-link sync')
+            return False
+        good, text = synchronise(drive, base, people, choice, dry, tidy, thorough)
+        text += '' if dry else f' Noch {mb(drive.free()[0])} frei.'
+        done = True
+    except OSError as e:
+        people.log(f'{type(e).__name__} {e.errno} {e.strerror}')
+        if not still_there(dev) or e.errno in (errno.ENODEV, errno.EIO, errno.ENXIO, errno.ESTALE, errno.ENOTCONN):
+            raise Fail('Die Uhr wurde zu früh abgezogen. Das macht nichts: beim nächsten Anstecken geht es dort weiter.') from None
+        if e.errno == errno.ENOSPC:
+            raise Fail('Die Uhr ist voll. Was schon kopiert wurde, bleibt. Nimm etwas aus der Auswahl und versuche es noch einmal.') from None
+        raise Fail(f'Die Uhr meldet einen Fehler: {e.strerror}.') from None
+    finally:
+        drive.close()
+        out = True
+        if (ours or done and not dry) and not keep:                    # a drive that nobody has confirmed stays as the desktop had it
+            out = run('udisksctl', 'unmount', '--no-user-interaction', '-b', f'/dev/{dev.part}')[0] == 0 or not mountpoint(dev)
+    people.tell(text, '' if dry else 'Du kannst die Uhr jetzt abziehen.' if out else
+                'Alles ist gespeichert, aber ein anderes Programm hat das Laufwerk noch offen. Schließe es, dann kannst du die Uhr abziehen.')
+    return bool(good)
+
+
+# ---------- noticing the watch ----------
+
+class Events:
+    """Messages of the kernel about devices. Group 1 is the kernel itself, everybody may listen"""
+
+    def __init__(self):
+        self.s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW | socket.SOCK_CLOEXEC, 15)         # 15 = NETLINK_KOBJECT_UEVENT
+        self.s.bind((0, 1))
+
+    @staticmethod
+    def about_disks(data): return b'SUBSYSTEM=block' in data.split(b'\0')
+
+    def wait(self):
+        """returns after something has changed with a disk"""
+        while True:
+            try:
+                data, (sender, _) = self.s.recvfrom(1 << 16)
+            except OSError as e:
+                if e.errno != errno.ENOBUFS:
+                    raise
+                return                                          # messages were lost: better look
+            if sender == 0 and self.about_disks(data):
+                return
+
+
+def watch(base, people, events=None, rounds=None):
+    events, seen = events or Events(), set()
+    people.log('owl-link wartet auf die Uhr')
+    while rounds is None or rounds > 0:
+        now = {d.plug: d for d in devices() if not d.problem}
+        seen &= set(now)
+        new = [d for p, d in now.items() if p not in seen]
+        for d in new:
+            seen.add(d.plug)
+            try:
+                with only_one():
+                    handle(d, base, people)
+            except Fail as e:
+                people.tell('Owl Watch', str(e))
+            except Exception as e:                              # the service goes on, and the reason stays in the log of the user
+                people.log(f'{type(e).__name__}: {e}')
+                people.tell('Owl Watch', f'Etwas ging schief. Mehr dazu in {state_dir()}/log.txt')
+        if not new:
+            events.wait()
+            time.sleep(0.3)                                     # a disk and its partition come one after the other
+        rounds = None if rounds is None else rounds - 1
+
+
+# ---------- commands ----------
+
+def install(base, people):
+    if '\n' in HERE:
+        raise Fail('Der Ordner mit owl-link hat einen Namen, mit dem systemd nicht umgehen kann.')
+    q = lambda s: '"' + s.replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%').replace('$', '$$') + '"'
+    desk = not run('systemctl', '--user', 'is-active', 'graphical-session.target')[0]       # only then windows can open, but not every desktop has it
+    when = 'graphical-session.target' if desk else 'default.target'
+    save(unit_file(), f'''# written by "owl-link install", taken away by "owl-link remove"
+[Unit]
+Description=Owl Watch: notices the watch and copies music and audiobooks
+After={when}
+
+[Service]
+ExecStart={q(sys.executable)} {q(os.path.join(HERE, SELF))} watch
+Restart=on-failure
+RestartSec=10
+# The name of the child must not reach the journal of the system. The log is in ~/.local/state/owl-link/log.txt
+StandardOutput=null
+StandardError=null
+NoNewPrivileges=yes
+
+[Install]
+WantedBy={when}
+''')
+    for k in (*FOLDERS, 'Uhren'):
+        os.makedirs(os.path.join(base, k), exist_ok=True)
+    if run('systemctl', '--user', 'daemon-reload')[0] or run('systemctl', '--user', 'enable', '--now', UNIT)[0]:
+        os.unlink(unit_file())
+        raise Fail('systemd ließ sich nicht einrichten. Ohne systemd kannst du "owl-link watch" selbst beim Anmelden starten.')
+    people.say(f'Fertig. Lege Musik und Hörbücher in {base} und stecke die Uhr an.')
+    return True
+
+
+def remove(base, people):
+    run('systemctl', '--user', 'disable', '--now', UNIT)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(unit_file())
+    run('systemctl', '--user', 'daemon-reload')
+    for d in (cache_dir(), state_dir()):
+        shutil.rmtree(d, ignore_errors=True)
+    if not people.quiet:                                        # not say(), it would write a new log
+        print(f'owl-link ist wieder weg. Dein Ordner {base} und die Uhr sind unverändert.')
+    return True
+
+
+def status(base, people):
+    people.say('Die Uhr wird von selbst bemerkt: ' + ('ja' if os.path.exists(unit_file()) else 'nein (owl-link install)'))
+    found = devices()
+    for d in found:
+        m = not d.problem and mountpoint(d)
+        if not m:
+            people.say(f"Ein Laufwerk mit den Nummern der Uhr steckt, aber {d.problem or 'es ist noch nicht geöffnet'}.")
+            continue
+        drive = Drive(m[0], d.number, readonly=True)
+        try:
+            mark = read_mark(drive)
+            people.say(f"Uhr von {mark['name']} ist verbunden, {mb(drive.free()[0])} frei." if mark.get('name') else f'Eine neue Uhr ist verbunden, {mb(drive.free()[0])} frei.')
+            people.say(synchronise(drive, base, people, meet(drive, base, people, dry=True), dry=True, brief=True)[1])
+        finally:
+            drive.close()
+    if not found:
+        people.say('Keine Uhr ist verbunden.')
+    for c in Choice.all(base):
+        people.say(f"Bekannt: Uhr von {c.name}, {sum(c.items.values())} von {len(c.items)} Büchern und Liedern ausgewählt ({c.path})")
+    return True
+
+
+def sync(base, people, o):
+    found = devices()
+    good = [d for d in found if not d.problem]
+    if not good:
+        raise Fail(f'Hier steckt ein Laufwerk mit den Nummern der Uhr, aber {found[0].problem}. Ich fasse es nicht an.' if found else
+                   'Keine Uhr gefunden. Schalte sie ein, stecke das Kabel an und warte ein paar Sekunden.')
+    if o.name and len(good) > 1:
+        raise Fail('Mit --name bitte nur eine Uhr anstecken.')
+    with contextlib.nullcontext() if o.dry_run else only_one():
+        return all([handle(d, base, people, 3, o.name, o.dry_run, o.aufraeumen, o.gruendlich, o.eingehaengt, o.uhr) for d in good])
+
+
+def choose(base, people, o):
+    """shows or changes the text files in OwlWatch/Uhren, the watch need not be connected"""
+    all_ = [c for c in Choice.all(base) if not o.uhr or c.name.casefold() == o.uhr.casefold()]
+    if not all_:
+        raise Fail('Diese Uhr kenne ich nicht. Stecke sie an und starte: owl-link sync')
+    if (o.ja or o.nein) and len(all_) > 1:
+        raise Fail('Welche Uhr? Bitte mit --uhr NAME.')
+    folder = Folder(base, people, True)
+    for c in all_:
+        for k in CHOICE:
+            for i in folder.items(k):
+                c.items.setdefault(unicodedata.normalize('NFC', f'{k}/{i}'), c.new)
+        for words, value in ((o.ja, True), (o.nein, False)):
+            for w in words:
+                hit = [i for i in c.items if unicodedata.normalize('NFC', w).casefold() in i.casefold()]
+                exact = [i for i in hit if i.casefold() in (w.casefold(), *(f'{k}/{w}'.casefold() for k in CHOICE))]
+                if len(exact or hit) != 1:
+                    raise Fail(f'"{w}" passt auf {len(hit)} Einträge, bitte genauer.')
+                c.items[(exact or hit)[0]] = value
+        if o.ja or o.nein:
+            c.save()
+        people.say(f'Uhr von {c.name} ({c.path})')
+        for i, v in sorted(c.items.items()):
+            people.say(f"  {'ja  ' if v else 'nein'} {i}")
+    return True
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog=SELF, description='Bringt Musik, Hörbücher und Kalender aus dem Ordner OwlWatch auf die Uhr.')
+    p.add_argument('--ordner', default=home('OwlWatch'), help='anderer Ordner auf dem Computer (sonst ~/OwlWatch)')
+    s = p.add_subparsers(dest='cmd', required=True, metavar='BEFEHL')
+    s.add_parser('install', help='die Uhr ab jetzt von selbst bemerken, ohne root')
+    s.add_parser('remove', help='das wieder abschalten')
+    s.add_parser('status', help='welche Uhr ist verbunden, was wartet')
+    s.add_parser('watch', help='auf die Uhr warten (das macht sonst der Dienst)')
+    a = s.add_parser('sync', help='Neues auf die Uhr kopieren')
+    a.add_argument('--dry-run', action='store_true', help='nur zeigen, nichts ändern')
+    a.add_argument('--aufraeumen', action='store_true', help='ohne Frage von der Uhr löschen, was nicht mehr ausgewählt ist')
+    a.add_argument('--gruendlich', action='store_true', help='jede Datei auf der Uhr ganz lesen und vergleichen')
+    a.add_argument('--eingehaengt', action='store_true', help='das Laufwerk danach offen lassen')
+    a.add_argument('--uhr', default='', metavar='NAME', help='nur diese Uhr')
+    a.add_argument('--name', default='', help='Name für eine neue Uhr, dann wird nicht gefragt')
+    c = s.add_parser('auswahl', help='zeigen oder ändern, was auf welche Uhr kommt')
+    c.add_argument('--uhr', default='', metavar='NAME')
+    c.add_argument('--ja', action='append', default=[], metavar='BUCH', help='soll auf die Uhr')
+    c.add_argument('--nein', action='append', default=[], metavar='BUCH', help='soll nicht auf die Uhr')
+    o = p.parse_args(argv)
+    people = People(o.cmd == 'watch' and not sys.stdout.isatty(), trace=o.cmd != 'status' and not getattr(o, 'dry_run', False))
+    base = os.path.abspath(o.ordner)
+    try:
+        if o.cmd == 'watch':
+            return watch(base, people)
+        return 0 if {'install': install, 'remove': remove, 'status': status}.get(o.cmd, lambda *_: {'sync': sync, 'auswahl': choose}[o.cmd](base, people, o))(base, people) else 1
+    except Fail as e:
+        people.say(str(e))
+    except KeyboardInterrupt:
+        people.say('Abgebrochen. Beim nächsten Mal geht es dort weiter.')
+    except Exception as e:                                      # a normal Python report could carry the name into the journal
+        people.log(f'{type(e).__name__}: {e}')
+        if people.quiet or o.cmd == 'watch':
+            return 1
+        raise
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
